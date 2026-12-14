@@ -54,7 +54,7 @@ cd AutoCST
 
 `-InstallRunner` 安装当前用户的执行任务，不启动 CST。`start-runner` 启动已安装的任务；状态查询同时检查进程身份、`alive`、`responsive` 与心跳，不能仅凭旧 PID 判断存活。
 
-也可以不安装常驻 Runner。运行 `.\setup.ps1` 后，用 `.\Start-CstSession.ps1 -New` 启动并核验空白 CST，或者用 `-CstPid` 指定已有实例。前台命令 `research run-one <run_id>` 只处理指定任务。完整示例见[专用会话和单次求解](docs/SESSION.md)。
+也可以不安装常驻 Runner。运行 `.\setup.ps1` 后，用 `.\Start-CstSession.ps1 -New -Visible` 启动并显示空白 CST，或者用 `-CstPid` 指定已有实例。前台命令 `research run-one <run_id>` 只处理指定任务。完整示例见[专用会话和单次求解](docs/SESSION.md)和[已保存结果查询与 RC 核验](docs/SAVED_RESULTS.md)。
 
 Windows 兼容性设置可能影响 Python 直接启动。脚本保留系统的正常确认流程。CST 自动发现列表可能为空，显式进程号仍可连接。用返回的 `cst_pid` 和字符串 `cst_creation_time` 共同指定会话，避免误用重启后重复分配的进程号。
 

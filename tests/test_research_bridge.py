@@ -26,7 +26,7 @@ LEGACY_TOOLS = {
     "cst_submit_waveguide", "cst_run_status", "cst_run_results",
 }
 RESEARCH_TOOLS = {
-    "cst_inspect_session",
+    "cst_inspect_session", "cst_result_tree", "cst_read_curve",
     "cst_create_experiment", "cst_revise_experiment", "cst_prepare_simulation", "cst_submit_prepared",
     "cst_experiment_context", "cst_research_run_status", "cst_research_run_results",
     "cst_completion_events", "cst_acknowledge_event", "cst_control_experiment",
@@ -48,6 +48,12 @@ class StubResearchService:
 
     def inspect_session(self, cst_pid, creation_time=None):
         return self._record("inspect_session", cst_pid, creation_time)
+
+    def result_tree(self, *args):
+        return self._record("result_tree", *args)
+
+    def read_curve(self, *args):
+        return self._record("read_curve", *args)
 
     def create_experiment(self, spec):
         return self._record("create_experiment", spec)
@@ -116,7 +122,7 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
         tools = {tool.name: tool for tool in await self.server.list_tools()}
         self.assertEqual(set(tools), LEGACY_TOOLS | RESEARCH_TOOLS)
         reads = {
-            "cst_inspect_session",
+            "cst_inspect_session", "cst_result_tree", "cst_read_curve",
             "cst_experiment_context", "cst_research_run_status", "cst_research_run_results",
             "cst_completion_events", "cst_runner_status",
             "cst_optimization_status",
@@ -186,6 +192,8 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
     async def test_events_and_results_do_not_acknowledge_or_submit_implicitly(self):
         for tool, arguments in [
             ("cst_inspect_session", {"cst_pid": 42, "creation_time": "123456789"}),
+            ("cst_result_tree", {"run_id": "run-1", "contains": "Power"}),
+            ("cst_read_curve", {"run_id": "run-1", "treepath": "Power", "native_run_id": 2}),
             ("cst_experiment_context", {"experiment_id": "exp-1"}),
             ("cst_research_run_status", {"run_id": "run-1"}),
             ("cst_research_run_results", {"run_id": "run-1"}),
@@ -197,6 +205,8 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("operation", result)
         self.assertEqual(self.research.calls, [
             ("inspect_session", 42, "123456789"),
+            ("result_tree", "run-1", "Power", 0, 40),
+            ("read_curve", "run-1", "Power", 2, 0, 128),
             ("experiment_context", "exp-1"), ("run_status", "run-1"),
             ("run_results", "run-1"), ("events", "exp-1", 12),
             ("events", None, 0), ("runner_status",),

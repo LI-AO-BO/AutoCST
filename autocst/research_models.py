@@ -124,6 +124,9 @@ def normalize_research_job(job: dict) -> dict:
     solve = job.get("solve", True)
     if not isinstance(solve, bool):
         raise ValueError("solve must be boolean")
+    preview = job.get("preview_seconds", 0)
+    if type(preview) is not int or not 0 <= preview <= 60 or (preview and not solve):
+        raise ValueError("preview_seconds must be an integer from 0 to 60 and requires a solve")
     history = job.get("history_text", "")
     if not isinstance(history, str) or len(history.encode("utf-8")) > 2_000_000 or "\0" in history:
         raise ValueError("history_text must be at most 2 MB of text without NUL characters")

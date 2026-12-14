@@ -74,6 +74,16 @@ class EventRunnerAuditTests(unittest.TestCase):
         self.assertEqual(self.runner.store.run(self.run["run_id"])["state"], "queued")
         self.api.assert_not_called()
 
+    def test_preview_cancellation_does_not_start_solver(self):
+        run = self.runner.store.next_run()
+        run = self.runner.store.update_run(run["run_id"], "prepared", "ready", {"cancel_requested": True})
+        run["job"]["preview_seconds"] = 10
+        with patch.object(self.runner, "cancel", return_value={"state": "cancelled"}) as cancel, \
+                patch("autocst.event_runner.subprocess.Popen") as launch:
+            self.assertEqual(self.runner.launch_waiter(run)["state"], "cancelled")
+            cancel.assert_called_once()
+            launch.assert_not_called()
+
     def test_foreground_recovery_never_starts_again_or_advances_batches(self):
         self.activate()
         write_json(self.directory / "solver_wait_process.json", {**self.identity, "response_path": str(self.response)})

@@ -92,6 +92,22 @@ class EventRunner(Runner):
         self.replay_completions()
 
     def launch_waiter(self, run: dict) -> dict:
+        preview = run["job"].get("preview_seconds", 0)
+        if preview:
+            # Allow observation before starting the solver clock. Keep stop and cancel responsive.
+            run = self.update(run, "prepared", "previewing_model", preview_seconds=preview)
+            deadline = time.monotonic() + preview
+            while True:
+                run = self.store.run(run["run_id"])
+                self.current_run = run
+                if (self.state / "runner_stop.request").exists():
+                    raise APIUncertain("Runner stopped during preview. Solver was not started.")
+                if run["details"].get("cancel_requested"):
+                    return self.cancel(run)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                wait([self.queue_signal], remaining)
         directory = Path(run["run_directory"])
         calls = directory / "api_calls"
         calls.mkdir(exist_ok=True)

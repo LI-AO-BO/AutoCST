@@ -203,6 +203,15 @@ class ResearchService:
     def run_status(self, run_id: str) -> dict:
         return {**self.store.run(run_id), "runner": self.runner_status()}
 
+    def result_tree(self, run_id: str, contains: str = "", offset: int = 0, limit: int = 40) -> dict:
+        from .saved_results import SavedResults
+        return SavedResults(self.store, run_id).tree(contains, offset, limit)
+
+    def read_curve(self, run_id: str, treepath: str, native_run_id: int = 0,
+                   offset: int = 0, limit: int = 128) -> dict:
+        from .saved_results import SavedResults
+        return SavedResults(self.store, run_id).curve(treepath, native_run_id, offset, limit)
+
     def run_results(self, run_id: str) -> dict:
         run = self.store.run(run_id)
         directory = Path(run["run_directory"])

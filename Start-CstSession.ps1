@@ -2,6 +2,7 @@
 [CmdletBinding(DefaultParameterSetName='Inspect')]
 param(
     [Parameter(ParameterSetName='Launch', Mandatory=$true)][switch]$New,
+    [Parameter(ParameterSetName='Launch')][switch]$Visible,
     [Parameter(ParameterSetName='Inspect', Mandatory=$true)][ValidateRange(1,2147483647)][int]$CstPid,
     [Parameter(ParameterSetName='Inspect')][string]$CreationTime,
     [ValidateRange(1,120)][int]$StartupSeconds = 45
@@ -16,7 +17,8 @@ try {
         if ($LASTEXITCODE -ne 0 -or -not $root) { throw 'CST Studio Suite 2025 was not found.' }
         $exe = Join-Path $root 'AMD64\CST DESIGN ENVIRONMENT_AMD64.exe'
         # The outer launcher may exit before a session exists. Bind the actual application.
-        $process = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+        $windowStyle = if ($Visible) { 'Normal' } else { 'Hidden' }
+        $process = Start-Process -FilePath $exe -WindowStyle $windowStyle -PassThru
         $CstPid = $process.Id
         Write-Verbose "Started CST PID $CstPid. Standard Windows consent may be required."
     } else {

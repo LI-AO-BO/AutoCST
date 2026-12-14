@@ -43,6 +43,10 @@ class ResearchServiceAPI(Protocol):
 
     def inspect_session(self, cst_pid: int, creation_time: str | None = None) -> dict[str, Any]: ...
 
+    def result_tree(self, run_id: str, contains: str, offset: int, limit: int) -> dict[str, Any]: ...
+
+    def read_curve(self, run_id: str, treepath: str, native_run_id: int, offset: int, limit: int) -> dict[str, Any]: ...
+
     def create_experiment(self, spec: dict[str, Any]) -> dict[str, Any]: ...
 
     def revise_experiment(self, experiment_id: str, spec: dict[str, Any]) -> dict[str, Any]: ...
@@ -155,6 +159,17 @@ def create_server(
     def cst_inspect_session(cst_pid: int, creation_time: str | None = None) -> dict[str, Any]:
         """Probe a selected CST process by PID, optionally pin its creation time. No project changes or solve."""
         return research().inspect_session(cst_pid, creation_time)
+
+    @server.tool(annotations=read_only)
+    def cst_result_tree(run_id: str, contains: str = "", offset: int = 0, limit: int = 40) -> dict[str, Any]:
+        """Filter native paths in a saved AutoCST run. Returns up to 100 paths and the first 100 IDs per path."""
+        return research().result_tree(run_id, contains, offset, limit)
+
+    @server.tool(annotations=read_only)
+    def cst_read_curve(run_id: str, treepath: str, native_run_id: int = 0,
+                       offset: int = 0, limit: int = 128) -> dict[str, Any]:
+        """Read up to 2048 complex samples and axis labels from a saved 1D result. Use an exact path and native ID."""
+        return research().read_curve(run_id, treepath, native_run_id, offset, limit)
 
     @server.tool(annotations=read_only)
     def cst_search_manual(query: str, limit: int = 5) -> dict[str, Any]:

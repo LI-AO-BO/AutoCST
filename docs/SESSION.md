@@ -10,14 +10,14 @@
 
 ```powershell
 $python = '.\.venv\Scripts\python.exe'
-$session = .\Start-CstSession.ps1 -New | Out-String | ConvertFrom-Json
+$session = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
 $session
 & $python -m autocst research session $session.cst_pid --creation-time $session.cst_creation_time
 ```
 
 如果已打开专用实例，用 `.\Start-CstSession.ps1 -CstPid 12345` 替换第二行，数字换成本次实际进程号。MCP 的 `cst_inspect_session` 提供同一只读检查。返回的创建时间始终以字符串传递，转成双精度数可能丢失精度。
 
-- `-New` 直接启动安装目录里的 64 位主程序一次，隐藏窗口并遵循系统的权限确认。自动发现列表为空时仍可对指定进程调用 `DesignEnvironment.connect(pid)`。不会切换到列表中的其他实例。脚本不更改注册表、兼容设置或权限。
+- `-New -Visible` 启动一次 64 位主程序并显示普通窗口，便于跟随建模和求解过程。省略 `-Visible` 会隐藏窗口。两种方式都遵循系统的权限确认。自动发现列表为空时仍可对指定进程调用 `DesignEnvironment.connect(pid)`。不会切换到列表中的其他实例。脚本不更改注册表、兼容设置或权限。
 - 探针仅读取连接状态、工程数、静默状态和本地结果库版本。单次原生调用由独立 Python 进程限时。新实例就绪前允许多次探测。超时后先检查原实例、系统确认与许可证对话框，用同一个 PID 重试探测。连接成功不能证明具备求解许可。
 - 已有工作重启后，用新会话准备新任务。恢复原任务要核对原进程创建时间、工程路径与原始收据。脚本不会关闭 CST。使用结束后确认该实例已无未保存工程，再正常关闭。
 

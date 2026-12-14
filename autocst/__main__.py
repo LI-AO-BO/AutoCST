@@ -32,6 +32,16 @@ def _add_research_commands(commands) -> None:
     probe.add_argument("--creation-time", help="Exact process creation time from a prior session receipt")
     once = actions.add_parser("run-one", help="Synchronously execute or recover just the named queue head")
     once.add_argument("run_id")
+    tree = actions.add_parser("result-tree", help="Find native result paths in a closed saved project")
+    tree.add_argument("run_id")
+    tree.add_argument("--contains", default="")
+    curve = actions.add_parser("read-curve", help="Read a saved complex curve without a new solve")
+    curve.add_argument("run_id")
+    curve.add_argument("treepath")
+    curve.add_argument("--native-run-id", type=int, default=0)
+    for action, count in ((tree, 40), (curve, 128)):
+        action.add_argument("--offset", type=int, default=0)
+        action.add_argument("--limit", type=int, default=count)
     create = actions.add_parser("create-experiment", help="Record an experiment specification without running CST")
     create.add_argument("spec", type=Path)
     revise = actions.add_parser("revise-experiment", help="Record an authorized new specification; preserve prior run versions")
@@ -81,6 +91,10 @@ def _run_research(args) -> dict:
         return api.inspect_session(args.cst_pid, args.creation_time)
     if command == "run-one":
         return api.run_one(args.run_id)
+    if command == "result-tree":
+        return api.result_tree(args.run_id, args.contains, args.offset, args.limit)
+    if command == "read-curve":
+        return api.read_curve(args.run_id, args.treepath, args.native_run_id, args.offset, args.limit)
     if command == "create-experiment":
         return api.create_experiment(_json_object(args.spec))
     if command == "revise-experiment":

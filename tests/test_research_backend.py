@@ -47,6 +47,17 @@ class ResearchBackendTests(unittest.TestCase):
         self.project.model3d.start_solver.assert_not_called()
         self.assertIs(recovered.project, self.project)
 
+    def test_explicit_preview_only_activates_the_new_project(self):
+        session = backend.ResearchSession({**self.job, "preview_seconds": 10}, self.directory)
+        session.prepare()
+        self.project.activate.assert_called_once()
+        self.project.model3d.SelectTreeItem.assert_called_once_with("Components")
+        self.project.model3d.Plot.ZoomToStructure.assert_called_once()
+        self.project.model3d.start_solver.assert_not_called()
+        for bad in (True, -1, 61, 1.5):
+            with self.assertRaises(ValueError):
+                backend.ResearchSession({**self.job, "preview_seconds": bad}, self.directory)
+
     def test_start_is_at_most_once(self):
         session = backend.ResearchSession(self.job, self.directory)
         session.prepare()

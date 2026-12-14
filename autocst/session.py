@@ -33,7 +33,7 @@ def _inspect(pid: int, creation_time: str) -> dict:
     return report
 
 
-def inspect_session(pid: int, expected_creation_time: str | None = None, *, timeout: int = 12) -> dict:
+def inspect_session(pid: int, expected_creation_time: str | None = None, *, timeout: int = 25) -> dict:
     """Bound native calls in a child. A timeout stops only that short-lived Python probe."""
     identity = get_process_identity(pid)
     created = identity["creation_time"]
@@ -44,7 +44,8 @@ def inspect_session(pid: int, expected_creation_time: str | None = None, *, time
     try:
         child = subprocess.run(
             [sys.executable, "-m", "autocst.session", str(pid), created],
-            cwd=Path(__file__).resolve().parent.parent, capture_output=True, timeout=timeout,
+            cwd=Path(__file__).resolve().parent.parent, stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("CST probe timed out. Check startup or dialogs. CST was left running.") from exc

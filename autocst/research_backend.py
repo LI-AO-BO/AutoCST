@@ -197,6 +197,12 @@ class ResearchSession:
                 model["lumped_elements"] = loading
                 _write(self.run_dir / "lumped_elements.json", loading)
             _write(self.run_dir / "model.json", model)
+            if self.job.get("preview_seconds"):
+                self.project.activate()
+                if not self.project.model3d.SelectTreeItem("Components"):
+                    raise RuntimeError("Could not select the model for the requested preview")
+                self.project.model3d.Plot.ZoomToStructure()
+                self.project.model3d.Plot.Update()
             complete = {"binding_id": self.binding["binding_id"], "solver": solver,
                         "project_path": str(self.project_path), "project_sha256": _hash(self.project_path)}
             self._record("prepared.json", complete)
@@ -526,7 +532,10 @@ class ResearchSession:
             metadata.append({"treepath": path, "run_id": run_id, "available_run_ids": available,
                              "xlabel": item.xlabel, "ylabel": item.ylabel, "title": item.title,
                              "csv": str(export), "sha256": _hash(export), "samples": len(x)})
-            curves[path] = (x, y)
+            # Keep the active CST result for template validation even when a
+            # user also asks to export another native sweep ID at the same path.
+            if run_id == 0 or path not in curves:
+                curves[path] = (x, y)
         _write(self.run_dir / "result_metadata.json", metadata)
         if self.job.get("lumped_elements"):
             _write(self.run_dir / "lumped_monitor_exports.json", {
