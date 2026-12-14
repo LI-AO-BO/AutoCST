@@ -1,0 +1,58 @@
+{
+  "objective": {
+    "kind": "split_polarization_check",
+    "frequency_ghz": 10,
+    "comparison": "Record complex reflection and gap current at the two allowed port polarizations."
+  },
+  "model": {
+    "kind": "metasurface",
+    "fixed_parameters": {
+      "period_mm": 14,
+      "patch_mm": 10,
+      "patch_y_mm": 7,
+      "split_gap_mm": 0.4,
+      "substrate_height_mm": 1.2,
+      "metal_thickness_mm": 0.035,
+      "epsilon_r": 2.2,
+      "air_height_mm": 12,
+      "fmin_ghz": 9.5,
+      "fmax_ghz": 10.5,
+      "frequency_samples": 11,
+      "mesh_steps_per_wavelength": 10,
+      "floquet_modes": 18
+    },
+    "lumped_elements": [
+      {
+        "name": "Bridge",
+        "type": "rlcparallel",
+        "capacitance_pf": "load_pf",
+        "point1_mm": [
+          "split_gap_mm/2",
+          0,
+          "substrate_height_mm+metal_thickness_mm/2"
+        ],
+        "point2_mm": [
+          "-split_gap_mm/2",
+          0,
+          "substrate_height_mm+metal_thickness_mm/2"
+        ],
+        "monitor": true
+      }
+    ]
+  },
+  "parameter_bounds": {
+    "load_pf": [
+      0.1,
+      0.6
+    ],
+    "polarization_deg": [
+      0,
+      90
+    ]
+  },
+  "budgets": {
+    "max_runs": 4,
+    "max_total_solver_seconds": 1800,
+    "max_run_solver_seconds": 450
+  }
+}

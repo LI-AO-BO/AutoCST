@@ -1,0 +1,42 @@
+{
+  "kind": "metasurface",
+  "cst_pid": 12345,
+  "parameters": {
+    "period_mm": 14,
+    "patch_mm": 10,
+    "patch_y_mm": 7,
+    "split_gap_mm": 0.4,
+    "substrate_height_mm": 1.2,
+    "metal_thickness_mm": 0.035,
+    "epsilon_r": 2.2,
+    "air_height_mm": 12,
+    "fmin_ghz": 9.5,
+    "fmax_ghz": 10.5,
+    "frequency_samples": 11,
+    "mesh_steps_per_wavelength": 10,
+    "floquet_modes": 18,
+    "polarization_deg": 0,
+    "load_pf": 0.25
+  },
+  "lumped_elements": [
+    {
+      "name": "Bridge",
+      "type": "rlcparallel",
+      "capacitance_pf": "load_pf",
+      "point1_mm": [
+        "split_gap_mm/2",
+        0,
+        "substrate_height_mm+metal_thickness_mm/2"
+      ],
+      "point2_mm": [
+        "-split_gap_mm/2",
+        0,
+        "substrate_height_mm+metal_thickness_mm/2"
+      ],
+      "monitor": true
+    }
+  ],
+  "preview_seconds": 15,
+  "timeout_seconds": 450,
+  "solve": true
+}

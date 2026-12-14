@@ -157,8 +157,12 @@ def lumped_metadata(elements, parameters: dict) -> dict:
             "scope": "Ideal passive linear RLC; no nonlinear device or parasitic-model validation"}
 
 
-def render_lumped_history(elements, parameters: dict) -> str:
+def render_lumped_history(elements, parameters: dict, *, sweep_capacitance: str | None = None) -> str:
     resolved = lumped_metadata(elements, parameters)["elements"]
+    if sweep_capacitance is not None:
+        if (not _IDENTIFIER.fullmatch(sweep_capacitance) or sweep_capacitance not in parameters
+                or len(elements) != 1 or elements[0].get("capacitance_pf") != sweep_capacitance):
+            raise ValueError("Native sweep requires one direct capacitance parameter in pF")
     if not resolved:
         return ""
     script = '''
@@ -186,6 +190,7 @@ Dim autoCST_LEZ2 As Double
     for element in resolved:
         name, kind = element["name"], element["type"]
         r, l, c = element["native_si"].values()
+        c_expression = f"{sweep_capacitance}*1e-12" if sweep_capacitance else f"{c:.17g}"
         p1, p2 = element["point1_mm"], element["point2_mm"]
         point = lambda values: ", ".join(f'"{value:.17g}"' for value in values)
         script += f'''If LumpedElement.GetProperties("{name}", {properties}) Then
@@ -198,7 +203,7 @@ With LumpedElement
     .SetType "{kind}"
     .SetR "{r:.17g}"
     .SetL "{l:.17g}"
-    .SetC "{c:.17g}"
+    .SetC "{c_expression}"
     .SetP1 "False", {point(p1)}
     .SetP2 "False", {point(p2)}
     .SetInvert "False"
@@ -214,6 +219,12 @@ If LCase(autoCST_LEType) <> "{kind}" Then
 End If
 '''
         for variable, expected in zip(("autoCST_LER", "autoCST_LEL", "autoCST_LEC"), (r, l, c)):
+            if variable == "autoCST_LEC" and sweep_capacitance:
+                # Rebuilt geometry must read back the current point, never the initial capacitance.
+                value = f'RestoreDoubleParameter("{sweep_capacitance}")*1e-12'
+                script += (f'If Abs(autoCST_LEC - ({value})) > 1e-8*Abs({value}) Then '
+                           'Err.Raise 513, "AutoCST", "Sweep capacitance readback mismatch"\n')
+                continue
             tolerance = max(abs(expected) * 1e-8, 1e-24)
             script += f'If Abs({variable} - ({expected:.17g})) > {tolerance:.17g} Then Err.Raise 513, "AutoCST", "Lumped RLC readback mismatch"\n'
         script += f'''If Not LumpedElement.GetCoordinates("{name}", {coordinates}) Then
@@ -223,4 +234,6 @@ End If
         for variable, expected in zip(coordinates.split(", "), p1 + p2):
             tolerance = max(abs(expected) * 1e-8, 1e-9)
             script += f'If Abs({variable} - ({expected:.17g})) > {tolerance:.17g} Then Err.Raise 513, "AutoCST", "Lumped endpoint readback mismatch"\n'
+    if sweep_capacitance:
+        script = script.replace("numeric inputs are resolved per run.", "capacitance is bound to a CST parameter.")
     return script

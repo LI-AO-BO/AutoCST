@@ -1,0 +1,65 @@
+# 可加载分裂贴片、CST 原生参数扫描与双实例
+
+更新于 2026-12-14。示例是通用工具演示，全部数值来自理想周期单元的计算或工具测试。实际设计应单独建立实验、供电范围、端口和测量记录。
+
+## 怎样选择运行方式
+
+| 问题 | 做法 | 核验重点 |
+|---|---|---|
+| 缝上的电容是否影响反射 | 固定几何，单独运行开缝、带载和正交极化三种工况 | 核实两个金属面、监测到的复阻抗和激励功率 |
+| 已知一组电容要逐点算 | 用 CST 的 Par. Sweep 生成原生结果编号 | 每个编号读取实际参数组合、电压、电流和最后一次网格变化 |
+| 两个任务互不依赖 | 用两个可见且空闲的本地实例，分开存储状态和项目 | 比较总用时、内存、求解重叠和复数结果 |
+| 下一点需要根据上一次残差决定 | 单任务或有预算的闭环，保留每步决策 | 不提前算未来决策并回填成在线学习 |
+
+CST 的 Optimizer 是另一个入口。选择目标、可调参数、约束和未参与寻优的验证工况后再使用。这里验证了原生参数扫描和两个独立实例，未调用原生 Optimizer。
+
+## 单元的物理约定
+
+示例输入见 [job](../examples/split-patch-job.json) 和 [experiment](../examples/split-patch-experiment.json)。两者用于新建研究任务时要替换会话身份，见[会话说明](SESSION.md)。
+
+- `patch_mm` 为两片金属与中间缝隙的总 x 向跨度，`patch_y_mm` 为 y 向长度。用 `split_gap_mm` 启用分裂拓扑。不指定任何分裂字段时保留原方片模板及其历史文本。
+- 在两块金属相对内侧面之间接一只居中元件。点 1 在右，点 2 在左，z 取金属厚度中点。移除元件及专用负载参数并单独登记空载模型即可测开缝对照。禁止在显式负载两端遗留并联测试端口。
+- 法向入射。`polarization_deg` 为基本模式相对 Floquet 端口 u 轴请求的角度，取 0 或 90。用 CST 模式图和正交极化对照核对方向。`floquet_modes` 允许 18 或 30。空气侧频带限制在第一衍射级次以下。功率只加两个传播模式。
+- 可选 `gap_mesh_divisions` 为 2 到 20 的整数。在缝中央设置长宽等于缝宽、厚度等于金属厚度的真空网格块。调用 `Solid.SetMeshStepwidthTet` 请求最大边长为缝宽除以该数值。核对实际网格和结果变化，命令本身不能证明网格中有多少条边。
+- `min_adaptation_passes` 和 `max_adaptation_passes` 默认 3、8，允许 3 到 16，维持 ΔS ≤ 0.02。对敏感结构要独立改变局部网格和最低轮数，核对复反射与局部读数。单次提前达标可能低估误差。
+
+### 参考面
+
+默认 CST 将 Floquet 参考面移到贴片顶部。对近场高阶模式，长距离平移可能放大数值误差。设 `deembed_in_post=1` 时，原生 S 曲线留在上方空气端口，`reflection.csv` 仅对两个法向传播模式乘以 `exp(+j 2 k₀ h)`。这里采用 `exp(+jωt)`，`k₀` 为真空波数，`h` 是空气高度，代入公式前换算到米。原生缝隙电压与电流不自动平移。涉及场乘积时还需核查源相位。不同空气高度与相同网格的独立复验都很重要。原始复曲线、参考面及其换算记录分别保存在 `curve_*.csv`、`model.json` 和启用后处理时的 `reference_planes.json` 中。
+
+## 调用原生参数扫描
+
+从仓库根目录运行。首条命令只输出 JSON 方案，生成的几何历史和扫描宏分开保存。检查输入后在可见的新实例里执行第二步。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+$scan = @('-m','autocst.native_sweep','examples/split-patch-experiment.json',
+          'examples/split-patch-job.json','--parameter','load_pf','--points-pf','0.2','0.3')
+& $py @scan
+$session = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
+& $py @scan --execute --pid $session.cst_pid --creation-time $session.cst_creation_time
+```
+
+每次明确调用 `--execute` 会新建一个本地扫描，消耗 2 到 8 个参数点的仿真资源。使用空闲的主队列和空白实例。单批调用的超时按各点预留时长之和计算，无法保证 CST 按点中止。失联或超时时先查看 `.autocst/native_sweeps/<编号>/` 里的原始收据和仍在运行的窗口，不自动重发 `Start`。这条短批扫描入口与单任务 Runner 的恢复协议分开。
+
+1. Python 调用 `StoreDoubleParameter` 定义参数。历史中的 `LumpedElement.SetC` 直接引用这一变量乘以 10⁻¹²，模型重建时读回当前点的法拉值。普通单次任务仍按冻结数值建模。
+2. 只允许一个监测已启用的理想电容，扫值必须互异、为正、满足声明的上下界与预算。通过 `ParameterSweep.AddParameter_ArbitraryPoints` 和 `Start` 执行频域扫描，关闭分布式计算。
+3. 跳过 CST 当前结果编号 0，通过 `get_parameter_combination` 逐项核对参数与其余固定值。复阻抗与电压电流比均需匹配 `1/(jωC)`。保存每个编号的传播模式、功率、原始 V/I/Z、内部网格变化和汇总。
+4. 查看 `report.json` 的逐点记录。退出码 0 表示终端量、功率和各点内部阈值均通过，2 表示扫描点的网格状态不全或超标，1 表示执行或读数失败。通过这些检查仍需独立收敛与工程适用性验证。
+
+2026-12-14 的两点实测调用耗时 86.80 秒。0.20 和 0.30 pF 分别对应原生编号 1 和 2。首点与同设置独立求解的中心复反射差为 1.12 × 10⁻⁸。末次 ΔS 分别为 0.00692 和 0.11145。第二点虽然满足电容端口关系，仍未通过内部网格阈值。结果来自一次工具探针，示例配置只用于演示输入格式。
+
+## 验证两个可见实例
+
+从两个已有且内部数值检查通过的短周期单元记录中，复用各自的参数和建模历史。两条命令使用当前用户已获准的本机求解资源。按本机许可证条款和内存余量决定是否运行。此基准不修改全局权限、许可设置或常驻队列的串行规则。
+
+```powershell
+& $py -m pip install 'psutil>=5.9,<8'
+$a = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
+$b = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
+& $py -m integration.dual_benchmark --lane $runA $a.cst_pid $a.cst_creation_time --lane $runB $b.cst_pid $b.cst_creation_time
+```
+
+基准每路仅重算一个已完成的 `metasurface` 任务。每路模板的 CPU 上限为 4，单任务时限至多 600 秒。入口检查至少 8 个逻辑处理器和 8 GiB 可用内存，实际内存峰值依模型而变。两路在 `.autocst/dual/<编号>/{a,b}` 使用独立实现快照、数据库、运行锁和工程。出现问题时用对应目录的 `--root` 检查原任务，不在主队列重发。离线读取见[结果说明](SAVED_RESULTS.md)。
+
+本机一次小模型配对试算中，两个 3 频点工况各保留 9 秒观察时间。相同入队到终态口径下，串行合计 97.31 秒，同时运行用时 55.54 秒，约 1.75 倍。两路原生阻塞调用重叠 12.94 秒，按求解器日志从第一轮细化到结束计算交叠约 6 秒。最低可用内存 10.72 GiB。两路分别与原串行结果的最终网格数量相同，复反射最大绝对差 2.54 × 10⁻⁷。网格数量相同不能证明剖分完全一致。此数字包含建模、预览与导出，无法推算其他规模或并发数的加速比。

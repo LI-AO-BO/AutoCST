@@ -1,6 +1,7 @@
 """Auditable CST 2025 research templates and JSON-only job normalization."""
 from __future__ import annotations
 
+import cmath
 import math
 from pathlib import Path
 import re
@@ -14,6 +15,9 @@ METASURFACE_DEFAULTS = {
     "fmin_ghz": 9.5, "fmax_ghz": 10.5, "frequency_samples": 21,
     "mesh_steps_per_wavelength": 10,
 }
+SPLIT_FIELDS = {"split_gap_mm", "patch_y_mm", "polarization_deg", "floquet_modes", "gap_mesh_divisions",
+                "min_adaptation_passes", "max_adaptation_passes", "deembed_in_post"}
+METASURFACE_FIELDS = set(METASURFACE_DEFAULTS) | {"mesh_cells_per_box"} | SPLIT_FIELDS
 
 
 def _numbers(parameters: dict) -> dict:
@@ -37,10 +41,43 @@ def _numbers(parameters: dict) -> dict:
 
 def metasurface_parameters(parameters: dict | None = None) -> dict:
     supplied = _numbers({} if parameters is None else parameters)
-    unknown = set(supplied) - set(METASURFACE_DEFAULTS) - {"mesh_cells_per_box"}
+    unknown = set(supplied) - METASURFACE_FIELDS
     if unknown:
         raise ValueError(f"Unsupported metasurface parameters: {sorted(unknown)}")
     p = {**METASURFACE_DEFAULTS, **supplied}
+    if SPLIT_FIELDS.intersection(supplied):
+        if "split_gap_mm" not in supplied or not 0 < p["split_gap_mm"] < p["patch_mm"]:
+            raise ValueError("Split geometry requires 0 < split_gap_mm < patch_mm")
+        p.setdefault("patch_y_mm", p["patch_mm"])
+        if not 0.01 * p["period_mm"] <= p["patch_y_mm"] <= 0.98 * p["period_mm"]:
+            raise ValueError("patch_y_mm must fit inside the period")
+        p.setdefault("polarization_deg", 0)
+        if p["polarization_deg"] not in (0, 90):
+            raise ValueError("Use 0 or 90 degrees relative to the Floquet port u-axis")
+        p.setdefault("floquet_modes", 18)
+        if p["floquet_modes"] not in (18, 30):
+            raise ValueError("Use 18 or 30 Floquet modes in the split template")
+        p["floquet_modes"] = int(p["floquet_modes"])
+        p["polarization_deg"] = int(p["polarization_deg"])
+        passes = p.get("max_adaptation_passes", 8)
+        if passes != int(passes) or not 3 <= passes <= 16:
+            raise ValueError("max_adaptation_passes must be an integer from 3 to 16")
+        if "max_adaptation_passes" in p:
+            p["max_adaptation_passes"] = int(passes)
+        if "min_adaptation_passes" in p:
+            minimum = p["min_adaptation_passes"]
+            if minimum != int(minimum) or not 3 <= minimum <= passes:
+                raise ValueError("min_adaptation_passes must be an integer from 3 to the pass limit")
+            p["min_adaptation_passes"] = int(minimum)
+        if "deembed_in_post" in p:
+            if p["deembed_in_post"] not in (0, 1):
+                raise ValueError("deembed_in_post must be the integer 0 or 1")
+            p["deembed_in_post"] = int(p["deembed_in_post"])
+        if "gap_mesh_divisions" in p:
+            div = p["gap_mesh_divisions"]
+            if div != int(div) or not 2 <= div <= 20 or p["split_gap_mm"] > p["patch_y_mm"]:
+                raise ValueError("Use 2..20 gap divisions and a mesh box within the facing edges")
+            p["gap_mesh_divisions"] = int(div)
     if not 2 <= p["period_mm"] <= 100:
         raise ValueError("period_mm must lie in [2,100]")
     if not 0.01 * p["period_mm"] <= p["patch_mm"] <= 0.98 * p["period_mm"]:
@@ -84,7 +121,7 @@ def normalize_research_job(job: dict) -> dict:
     references = referenced_parameters(elements)
     if not isinstance(parameters, dict):
         raise ValueError("parameters must be an object")
-    geometry_names = (set(METASURFACE_DEFAULTS) | {"mesh_cells_per_box"} if kind == "metasurface"
+    geometry_names = (METASURFACE_FIELDS if kind == "metasurface"
                       else set(WAVEGUIDE_DEFAULTS) if kind == "waveguide" else set(parameters))
     extra = _numbers({key: value for key, value in parameters.items() if key not in geometry_names})
     if set(extra) - references:
@@ -115,6 +152,15 @@ def normalize_research_job(job: dict) -> dict:
                 for point in (element["point1_mm"], element["point2_mm"]):
                     if any(not low <= value <= high for value, (low, high) in zip(point, bounds)):
                         raise ValueError("Lumped endpoints must stay inside the template's physical domain")
+        if kind == "metasurface" and "split_gap_mm" in parameters:
+            gap = parameters["split_gap_mm"]
+            z = parameters["substrate_height_mm"] + parameters["metal_thickness_mm"] / 2
+            if len(loading["elements"]) > 1:
+                raise ValueError("The split template supports a single centered bridge")
+            for element in loading["elements"]:
+                for point, x in (("point1_mm", gap / 2), ("point2_mm", -gap / 2)):
+                    if any(abs(a - b) > 1e-9 for a, b in zip(element[point], [x, 0, z])):
+                        raise ValueError("Bridge must join the right and left inner faces at mid-thickness")
     pid = job.get("cst_pid")
     if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
         raise ValueError("cst_pid must be an explicit positive integer")
@@ -199,22 +245,38 @@ With Material
 End With
 Component.New "metasurface"
 '''
-    for name, material, width, z0, z1 in [
-        ("ground", "PEC", "period_mm", "-metal_thickness_mm", "0"),
-        ("substrate", "AutoCST_Lossless_Substrate", "period_mm", "0", "substrate_height_mm"),
-        ("patch", "PEC", "patch_mm", "substrate_height_mm", "substrate_height_mm+metal_thickness_mm"),
-    ]:
+    split = "split_gap_mm" in p
+    xy = ("-period_mm/2", "period_mm/2", "period_mm")
+    top = ("substrate_height_mm", "substrate_height_mm+metal_thickness_mm")
+    bricks = [("ground", "PEC", *xy, "-metal_thickness_mm", "0"),
+              ("substrate", "AutoCST_Lossless_Substrate", *xy, "0", "substrate_height_mm")]
+    if split:
+        bricks += [("left", "PEC", "-patch_mm/2", "-split_gap_mm/2", "patch_y_mm", *top),
+                   ("right", "PEC", "split_gap_mm/2", "patch_mm/2", "patch_y_mm", *top)]
+        if "gap_mesh_divisions" in p:
+            # Only the feed region. This small volume has the same material as the background.
+            bricks.append(("feed_mesh_air", "Vacuum", "-split_gap_mm/2", "split_gap_mm/2", "split_gap_mm", *top))
+    else:
+        bricks.append(("patch", "PEC", "-patch_mm/2", "patch_mm/2", "patch_mm", *top))
+    for name, material, xmin, xmax, width, z0, z1 in bricks:
         script += f'''With Brick
     .Reset
     .Name "{name}"
     .Component "metasurface"
     .Material "{material}"
-    .Xrange "-{width}/2", "{width}/2"
+    .Xrange "{xmin}", "{xmax}"
     .Yrange "-{width}/2", "{width}/2"
     .Zrange "{z0}", "{z1}"
     .Create
 End With
 '''
+    if "gap_mesh_divisions" in p:
+        edge_mm = p["split_gap_mm"] / p["gap_mesh_divisions"]
+        script += f'Solid.SetMeshStepwidthTet "metasurface:feed_mesh_air", {edge_mm:.17g}\n'
+    modes = p.get("floquet_modes", 18)
+    order = 1 if modes == 18 else 2
+    polarization = (f'    .SetPolarizationIndependentOfScanAnglePhi {p["polarization_deg"]}, True\n'
+                    if split else "")
     script += f'''With Boundary
     .Xmin "unit cell"
     .Xmax "unit cell"
@@ -235,12 +297,12 @@ With FloquetPort
     .SetDialogFrequency "(fmin_ghz+fmax_ghz)/2"
     .SetDialogTheta "0"
     .SetDialogPhi "0"
-    .SetDialogMaxOrderX "1"
-    .SetDialogMaxOrderYPrime "1"
+{polarization}    .SetDialogMaxOrderX "{order}"
+    .SetDialogMaxOrderYPrime "{order}"
     .SetSortCode "+beta/pw"
     .SetCustomizedListFlag "False"
-    .SetNumberOfModesConsidered "18"
-    .SetDistanceToReferencePlane "-air_height_mm"
+    .SetNumberOfModesConsidered "{modes}"
+    .SetDistanceToReferencePlane "{'0' if p.get('deembed_in_post') else '-air_height_mm'}"
 End With
 Dim autoCST_TE As Long
 Dim autoCST_TM As Long
@@ -258,8 +320,8 @@ With Mesh
 End With
 With MeshAdaption3D
     .SetType "HighFrequencyTet"
-    .MinPasses "3"
-    .MaxPasses "8"
+    .MinPasses "{p.get('min_adaptation_passes', 3)}"
+    .MaxPasses "{p.get('max_adaptation_passes', 8)}"
     .MaxDeltaS "0.02"
     .NumberOfDeltaSChecks "1"
     .EnableInnerSParameterAdaptation "True"
@@ -309,7 +371,7 @@ def render_history(job: dict) -> str:
     normalized = normalize_research_job(job)
     parameters = normalized["parameters"]
     if normalized["kind"] == "metasurface":
-        geometry = {key: value for key, value in parameters.items() if key in METASURFACE_DEFAULTS or key == "mesh_cells_per_box"}
+        geometry = {key: value for key, value in parameters.items() if key in METASURFACE_FIELDS}
         extra = {key: value for key, value in parameters.items() if key not in geometry}
         script = _parameter_history(extra) + "\n" + metasurface_history(geometry) if extra else metasurface_history(geometry)
     elif normalized["kind"] == "waveguide":
@@ -321,20 +383,37 @@ def render_history(job: dict) -> str:
     return script + render_lumped_history(normalized.get("lumped_elements", []), parameters)
 
 
+def surface_reflection(frequency_ghz: list, reflection: list, air_height_mm: float) -> list:
+    """Round trip in vacuum for the two propagating, normal-incidence modes, exp(+jwt)."""
+    if len(frequency_ghz) != len(reflection):
+        raise ValueError("Reflection and frequency grids differ")
+    return [v * cmath.exp(4j * math.pi * f * 1e9 * air_height_mm * 1e-3 / C0)
+            for f, v in zip(frequency_ghz, reflection)]
+
+
 def metasurface_metadata(parameters: dict) -> dict:
     p = metasurface_parameters(parameters)
-    return {"topology": "square PEC patch / lossless dielectric / continuous PEC ground",
-            "parameters": p, "incidence": "normal, Zmax TE(0,0)",
-            "periodic_boundaries": ["x", "y"], "floquet_modes_considered": 18,
+    split = "split_gap_mm" in p
+    patch = "split rectangular PEC patch" if split else "square PEC patch"
+    incidence = (f"normal, Zmax mode 1, requested polarization {p['polarization_deg']} deg from port u"
+                 if split else "normal, Zmax TE(0,0)")
+    return {"topology": f"{patch} / lossless dielectric / continuous PEC ground",
+            "parameters": p, "incidence": incidence,
+            "periodic_boundaries": ["x", "y"], "floquet_modes_considered": p.get("floquet_modes", 18),
             "excitation_assertions": {"mode_1_name": "TE(0,0)", "mode_2_name": "TM(0,0)",
                                       "solver_selection": "List/List", "list_item_readback": False,
                                       "postsolve_required_evidence": "solver log only Zmax mode 1"},
             "propagating_reflection_modes": ["TE(0,0)", "TM(0,0)"],
             "phase_reference_plane_z_mm": p["substrate_height_mm"] + p["metal_thickness_mm"],
             "phase_deembedding_mm": -p["air_height_mm"],
+            "requested_gap_max_edge_mm": (p["split_gap_mm"] / p["gap_mesh_divisions"]
+                                           if "gap_mesh_divisions" in p else None),
+            "native_reference_offset_mm": 0.0 if p.get("deembed_in_post") else -p["air_height_mm"],
+            "deembedding_stage": "propagating_modes_in_post" if p.get("deembed_in_post") else "native",
             "mesh_adaptation": {"enabled": True,
                                 "frequency_ghz": (p["fmin_ghz"] + p["fmax_ghz"]) / 2,
-                                "minimum_passes": 3, "maximum_passes": 8,
+                                "minimum_passes": p.get("min_adaptation_passes", 3),
+                                "maximum_passes": p.get("max_adaptation_passes", 8),
                                 "max_complex_delta_s": 0.02, "consecutive_checks": 1},
             "numerical_scope": "single adaptive-mesh run; convergence achievement requires solver evidence; no independent mesh, Floquet-mode-count or reference-plane convergence claim",
             "physical_measurements": False}

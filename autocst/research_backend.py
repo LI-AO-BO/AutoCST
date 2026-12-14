@@ -21,7 +21,7 @@ from .cst_backend import CSTCleanupRequired, CSTLaunchPermissionError, launch_pe
 from .models import validate_waveguide
 from .lumped import lumped_metadata
 from .process_identity import get_process_identity, matches_process
-from .research_models import METASURFACE_DEFAULTS, metasurface_metadata, normalize_research_job, render_history
+from .research_models import METASURFACE_FIELDS, metasurface_metadata, normalize_research_job, render_history
 
 
 def _utc() -> str:
@@ -185,7 +185,7 @@ class ResearchSession:
                          "copied_results_deleted": self.job["kind"] == "existing_project",
                          "project_sha256_before_run": _hash(self.project_path)})
             geometry_parameters = {key: value for key, value in self.job["parameters"].items()
-                                   if key in METASURFACE_DEFAULTS or key == "mesh_cells_per_box"}
+                                   if key in METASURFACE_FIELDS}
             model = (metasurface_metadata(geometry_parameters) if self.job["kind"] == "metasurface"
                      else {"kind": self.job["kind"], "parameters": self.job["parameters"]})
             model["parameters"] = self.job["parameters"]
@@ -597,6 +597,18 @@ class ResearchSession:
             raise RuntimeError("Frequency grid must increase strictly")
         if abs(x[0] - p["fmin_ghz"]) > 1e-6 or abs(x[-1] - p["fmax_ghz"]) > 1e-6:
             raise RuntimeError("Floquet result frequency band or GHz units do not match the job")
+        if p.get("deembed_in_post"):
+            from .research_models import surface_reflection
+            # Keep native curves untouched. Translation of evanescent orders through
+            # the air gap can magnify their numerical noise during mesh adaptation.
+            co = surface_reflection(x, co, p["air_height_mm"])
+            cross = surface_reflection(x, cross, p["air_height_mm"])
+            _write(self.run_dir / "reference_planes.json", {
+                "native_curves": "port", "reflection_csv": "patch_top",
+                "native_port_z_mm": p["substrate_height_mm"] + p["metal_thickness_mm"] + p["air_height_mm"],
+                "air_height_mm": p["air_height_mm"], "time_convention": "exp(+jwt)",
+                "propagating_only": [co_path, cross_path], "factor": "exp(+j*2*k0*air_height)",
+                "lumped_curves": "native, no phase translation"})
         power = [abs(a) ** 2 + abs(b) ** 2 for a, b in zip(co, cross)]
         error = max(abs(value - 1) for value in power)
         loading = (lumped_metadata(self.job["lumped_elements"], p)
