@@ -6,7 +6,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from autocst.native_sweep import analyze, plan
+from autocst.native_sweep import _check_projects, analyze, plan
 from autocst.research_models import render_history
 
 
@@ -61,6 +61,37 @@ class NativeSweepTests(unittest.TestCase):
         self.assertIn('"0.2;0.3"', self.recipe["macro"])
         self.assertNotIn(".Start", self.recipe["history"])
         self.assertNotIn('.SetC "load_pf*1e-12"', render_history(self.job))
+
+    def test_keep_only_one_exact_idle_project_and_check_active_sweep(self):
+        keep = self.folder / "owned.cst"
+        keep.touch()
+        sweep = self.folder / "sweep.cst"
+        busy = False
+        project = SimpleNamespace(filename=lambda: str(keep),
+                                  model3d=SimpleNamespace(is_solver_running=lambda timeout: busy))
+        active = SimpleNamespace(filename=lambda: str(sweep))
+        paths = []
+        de = SimpleNamespace(list_open_projects=lambda: paths, get_open_project=lambda name: project,
+                             active_project=lambda: active)
+        _check_projects(de, None)
+        with self.assertRaises(ValueError):
+            _check_projects(de, self.folder / "missing.cst")
+        paths.append(str(keep))
+        with self.assertRaises(RuntimeError):
+            _check_projects(de, None)
+        _check_projects(de, keep)
+        busy = True
+        with self.assertRaises(RuntimeError):
+            _check_projects(de, keep)
+        busy = False
+        paths.append(str(sweep))
+        _check_projects(de, keep, sweep)
+        active = project
+        with self.assertRaises(RuntimeError):
+            _check_projects(de, keep, sweep)
+        paths.append(str(self.folder / "unrelated.cst"))
+        with self.assertRaises(RuntimeError):
+            _check_projects(de, keep, sweep)
 
     def test_reject_unbounded_or_ambiguous_points(self):
         for points in [[.2], [.2, .2], [.2, .7], [.2, float("nan")], [.2, True], [.1, .2, .3, .4, .5]]:

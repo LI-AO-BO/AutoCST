@@ -190,12 +190,34 @@ def analyze(module, recipe: dict, out: Path) -> dict:
             "scope": "CST native run IDs, V/I and two reflected propagating modes. No mesh or hardware validation."}
 
 
-def execute(root: Path, recipe: dict, pid: int, creation_time: str) -> dict:
+def _check_projects(de, keep_open: Path | None, sweep: Path | None = None):
+    """Leave a named idle project untouched. Reject new, unsaved or unrelated windows."""
+    expected = set()
+    if keep_open is not None:
+        if keep_open.suffix.lower() != ".cst" or not keep_open.is_file():
+            raise ValueError("Name one existing .cst file to keep open")
+        expected.add(keep_open.resolve())
+    if sweep is not None:
+        expected.add(sweep.resolve())
+    projects = de.list_open_projects()
+    if len(projects) != len(expected) or {Path(s).resolve() for s in projects} != expected:
+        raise RuntimeError("Unexpected open project list in the selected session")
+    if keep_open is not None:
+        saved = de.get_open_project(str(keep_open.resolve()))
+        if Path(saved.filename()).resolve() != keep_open.resolve() or saved.model3d.is_solver_running(timeout=None):
+            raise RuntimeError("The project to keep open is unavailable or solving")
+    if sweep is not None:
+        active = de.active_project()
+        if active is None or Path(active.filename()).resolve() != sweep.resolve():
+            raise RuntimeError("The sweep project is no longer active")
+
+
+def execute(root: Path, recipe: dict, pid: int, creation_time: str, *, keep_open: Path | None = None) -> dict:
     if recipe != plan(recipe["spec"], recipe["requested_job"], recipe["parameter"], recipe["points_pf"]):
         raise ValueError("The reviewed native sweep recipe has changed")
     service = ResearchService(root)
-    if not service.inspect_session(pid, creation_time)["empty_session"]:
-        raise RuntimeError("Use a dedicated empty CST session for the parameter sweep")
+    if service.inspect_session(pid, creation_time)["open_project_count"] != int(keep_open is not None):
+        raise RuntimeError("Use a dedicated empty session or identify the only idle project with --keep-open")
     with submission_lock(service.state / "runner.lock"):
         if service.store.active_runs() or any(r["state"] == "queued" for r in service.store.runs()):
             raise RuntimeError("Primary research queue is busy")
@@ -212,8 +234,9 @@ def execute(root: Path, recipe: dict, pid: int, creation_time: str) -> dict:
         try:
             _, interface, results = _load_cst()
             de = interface.DesignEnvironment.connect(pid)
-            if not matches_process(binding) or de.pid() != pid or de.list_open_projects():
-                raise RuntimeError("CST identity or open project list changed before setup")
+            if not matches_process(binding) or de.pid() != pid:
+                raise RuntimeError("CST identity changed before setup")
+            _check_projects(de, keep_open)
             project = de.new_mws()
             project.save(binding["project_path"], include_results=False, allow_overwrite=False)
             m = project.model3d
@@ -230,8 +253,9 @@ def execute(root: Path, recipe: dict, pid: int, creation_time: str) -> dict:
             time.sleep(recipe["job"].get("preview_seconds", 0))
             if (not matches_process(binding) or not de.is_connected() or
                     Path(project.filename()).resolve() != Path(binding["project_path"]) or
-                    m.is_solver_running(timeout=None) or len(de.list_open_projects()) != 1):
+                    m.is_solver_running(timeout=None)):
                 raise RuntimeError("Session changed before native start")
+            _check_projects(de, keep_open, Path(binding["project_path"]))
             with (out / "start_intent.json").open("x", encoding="utf-8") as stream:
                 json.dump({"utc": utc_now(), "model_sha256": sha256(out / "model.vba"),
                            "macro_sha256": sha256(out / "sweep.vba")}, stream)
@@ -269,6 +293,7 @@ def main():
     parser.add_argument("--execute", action="store_true", help="Start one new sweep. Default is plan-only.")
     parser.add_argument("--pid", type=int)
     parser.add_argument("--creation-time")
+    parser.add_argument("--keep-open", type=Path, help="Exact path to the only idle project to leave open")
     args = parser.parse_args()
     recipe = plan(json.loads(args.spec.read_text(encoding="utf-8-sig")),
                   json.loads(args.job.read_text(encoding="utf-8-sig")), args.parameter, args.points_pf)
@@ -277,7 +302,8 @@ def main():
         return 0
     if not args.pid or not args.creation_time:
         parser.error("Execution requires --pid and --creation-time")
-    report = execute(Path(__file__).resolve().parents[1], recipe, args.pid, args.creation_time)
+    report = execute(Path(__file__).resolve().parents[1], recipe, args.pid, args.creation_time,
+                     keep_open=args.keep_open)
     print(json.dumps(report, indent=2, allow_nan=False))
     if not report["terminal_and_power_checks"] or report["last_solver_info"].get("state") != "SUCCESS":
         return 1
