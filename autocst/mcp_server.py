@@ -41,6 +41,8 @@ class ServiceAPI(Protocol):
 class ResearchServiceAPI(Protocol):
     """Research state and runner lifecycle remain owned by the service layer."""
 
+    def inspect_session(self, cst_pid: int, creation_time: str | None = None) -> dict[str, Any]: ...
+
     def create_experiment(self, spec: dict[str, Any]) -> dict[str, Any]: ...
 
     def revise_experiment(self, experiment_id: str, spec: dict[str, Any]) -> dict[str, Any]: ...
@@ -148,6 +150,11 @@ def create_server(
     def cst_environment() -> dict[str, Any]:
         """Inspect CST/Python availability and local configuration; do not start a solver."""
         return service.doctor()
+
+    @server.tool(annotations=read_only)
+    def cst_inspect_session(cst_pid: int, creation_time: str | None = None) -> dict[str, Any]:
+        """Probe a selected CST process by PID, optionally pin its creation time. No project changes or solve."""
+        return research().inspect_session(cst_pid, creation_time)
 
     @server.tool(annotations=read_only)
     def cst_search_manual(query: str, limit: int = 5) -> dict[str, Any]:

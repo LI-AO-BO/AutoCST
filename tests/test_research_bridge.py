@@ -26,6 +26,7 @@ LEGACY_TOOLS = {
     "cst_submit_waveguide", "cst_run_status", "cst_run_results",
 }
 RESEARCH_TOOLS = {
+    "cst_inspect_session",
     "cst_create_experiment", "cst_revise_experiment", "cst_prepare_simulation", "cst_submit_prepared",
     "cst_experiment_context", "cst_research_run_status", "cst_research_run_results",
     "cst_completion_events", "cst_acknowledge_event", "cst_control_experiment",
@@ -44,6 +45,9 @@ class StubResearchService:
 
     def environment(self):
         return self._record("environment")
+
+    def inspect_session(self, cst_pid, creation_time=None):
+        return self._record("inspect_session", cst_pid, creation_time)
 
     def create_experiment(self, spec):
         return self._record("create_experiment", spec)
@@ -112,6 +116,7 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
         tools = {tool.name: tool for tool in await self.server.list_tools()}
         self.assertEqual(set(tools), LEGACY_TOOLS | RESEARCH_TOOLS)
         reads = {
+            "cst_inspect_session",
             "cst_experiment_context", "cst_research_run_status", "cst_research_run_results",
             "cst_completion_events", "cst_runner_status",
             "cst_optimization_status",
@@ -180,6 +185,7 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_events_and_results_do_not_acknowledge_or_submit_implicitly(self):
         for tool, arguments in [
+            ("cst_inspect_session", {"cst_pid": 42, "creation_time": "123456789"}),
             ("cst_experiment_context", {"experiment_id": "exp-1"}),
             ("cst_research_run_status", {"run_id": "run-1"}),
             ("cst_research_run_results", {"run_id": "run-1"}),
@@ -190,6 +196,7 @@ class ResearchMCPTests(unittest.IsolatedAsyncioTestCase):
             result = structured_result(await self.server.call_tool(tool, arguments))
             self.assertIn("operation", result)
         self.assertEqual(self.research.calls, [
+            ("inspect_session", 42, "123456789"),
             ("experiment_context", "exp-1"), ("run_status", "run-1"),
             ("run_results", "run-1"), ("events", "exp-1", 12),
             ("events", None, 0), ("runner_status",),

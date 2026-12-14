@@ -27,6 +27,11 @@ def _add_research_commands(commands) -> None:
     research = commands.add_parser("research", help="Manage v0.2 research experiments and runner events")
     actions = research.add_subparsers(dest="research_command", required=True)
     actions.add_parser("environment")
+    probe = actions.add_parser("session", help="Probe a specific CST PID without opening or changing projects")
+    probe.add_argument("cst_pid", type=int)
+    probe.add_argument("--creation-time", help="Exact process creation time from a prior session receipt")
+    once = actions.add_parser("run-one", help="Synchronously execute or recover just the named queue head")
+    once.add_argument("run_id")
     create = actions.add_parser("create-experiment", help="Record an experiment specification without running CST")
     create.add_argument("spec", type=Path)
     revise = actions.add_parser("revise-experiment", help="Record an authorized new specification; preserve prior run versions")
@@ -72,6 +77,10 @@ def _run_research(args) -> dict:
     command = args.research_command
     if command == "environment":
         return api.environment()
+    if command == "session":
+        return api.inspect_session(args.cst_pid, args.creation_time)
+    if command == "run-one":
+        return api.run_one(args.run_id)
     if command == "create-experiment":
         return api.create_experiment(_json_object(args.spec))
     if command == "revise-experiment":

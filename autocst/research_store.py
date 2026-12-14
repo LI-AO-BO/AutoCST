@@ -273,7 +273,7 @@ class ResearchStore:
             self._event(db, experiment_id, "run_submitted", manifest, run_id)
             return self._run(db, run_id)
 
-    def next_run(self) -> dict | None:
+    def next_run(self, *, expected_run_id: str | None = None) -> dict | None:
         with self._transaction() as db:
             marks = ",".join("?" for _ in ACTIVE_STATES)
             if db.execute(f"SELECT 1 FROM runs WHERE state IN ({marks}) LIMIT 1", tuple(ACTIVE_STATES)).fetchone():
@@ -282,6 +282,8 @@ class ResearchStore:
                              "WHERE r.state='queued' AND e.state='active' ORDER BY r.rowid LIMIT 1").fetchone()
             if row is None:
                 return None
+            if expected_run_id is not None and row["run_id"] != expected_run_id:
+                raise ValueError("Requested run is not the next active queue entry")
             db.execute("UPDATE runs SET state='preparing',phase='claimed',updated_utc=? WHERE run_id=?", (_now(), row["run_id"]))
             self._event(db, row["experiment_id"], "run_claimed", {}, row["run_id"])
             return self._run(db, row["run_id"])

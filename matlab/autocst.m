@@ -5,6 +5,8 @@ function response = autocst(command, value, pythonExe)
 %   autocst("status", r.run_id)
 %   autocst("results", r.run_id)
 %   autocst("research", ["context", experimentId])
+%   autocst("research", ["session", string(cstPid), "--creation-time", creationTime])
+%   autocst("research", ["run-one", runId])  % foreground only, no resident runner
 %   autocst("research", ["prepare", experimentId, jobFile, "--decision", decisionFile])
 %   autocst("research", ["submit-prepared", preparedId, "--idempotency-key", "step-1"])
 %   autocst("research", ["events", "--experiment-id", experimentId, "--after", "0"])

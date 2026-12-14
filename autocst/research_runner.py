@@ -51,7 +51,7 @@ class Runner:
             "boot_id": self.boot_id, "started_utc": self.started_utc,
             "heartbeat_utc": utc_now(), "run_id": run.get("run_id") if run else None,
             "phase": run.get("phase") if run else "idle", "error": error,
-            "execution": "current_user_interactive_task", "schema": 2})
+            "execution": getattr(self, "execution", "current_user_interactive_task"), "schema": 2})
         self.sample_soak()
 
     def sample_soak(self):

@@ -59,6 +59,36 @@ class EventRunnerAuditTests(unittest.TestCase):
     def write_completion(self):
         write_json(self.response, {"ok": True, "solver_info": {"state": "SUCCESS"}, "fresh_run_confirmed": True})
 
+    def test_foreground_refuses_to_start_a_different_queue_head(self):
+        other = self.runner.store.submit(self.experiment_id, self.run["job"], {"reason": "second"}, "second")
+        with self.assertRaisesRegex(ValueError, "not the next"):
+            self.runner.run_one(other["run_id"])
+        self.assertEqual([x["state"] for x in self.runner.store.runs()], ["queued", "queued"])
+        self.api.assert_not_called()
+        self.queue.close.assert_called_once()
+
+    def test_foreground_obeys_stop_before_claim(self):
+        (self.runner.state / "runner_stop.request").touch()
+        with self.assertRaisesRegex(RuntimeError, "stop request"):
+            self.runner.run_one(self.run["run_id"])
+        self.assertEqual(self.runner.store.run(self.run["run_id"])["state"], "queued")
+        self.api.assert_not_called()
+
+    def test_foreground_recovery_never_starts_again_or_advances_batches(self):
+        self.activate()
+        write_json(self.directory / "solver_wait_process.json", {**self.identity, "response_path": str(self.response)})
+        self.write_completion()
+        self.api.return_value = {"result": self.result}
+        with patch.object(self.runner, "launch_waiter") as launch, \
+                patch.object(self.runner.batches, "advance") as advance:
+            completed = self.runner.run_one(self.run["run_id"])
+            self.assertEqual(completed["state"], "completed")
+            self.assertEqual(self.runner.run_one(self.run["run_id"])["updated_utc"], completed["updated_utc"])
+            launch.assert_not_called()
+            advance.assert_not_called()
+            self.assertEqual([c.args[1] for c in self.api.call_args_list], ["finish"])
+        self.runner.power.assert_called_with(False)
+
     def test_worker_completion_signal_exports_without_start_or_poll(self):
         self.activate()
         self.api.return_value = {"result": self.result}

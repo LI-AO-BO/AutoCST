@@ -11,7 +11,8 @@ class ResearchBackendTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.directory = Path(self.temp.name)
+        # Match the adapter's canonical directory, including Windows path casing.
+        self.directory = Path(self.temp.name).resolve()
         self.interface = MagicMock()
         self.de = self.interface.DesignEnvironment.connect.return_value
         self.de.pid.return_value = 123

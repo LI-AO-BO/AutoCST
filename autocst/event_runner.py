@@ -38,6 +38,9 @@ class EventRunner(Runner):
         while not self.shutdown.is_set():
             try:
                 self.heartbeat(self.current_run)
+                if getattr(self, "execution", None) == "foreground_single_run":
+                    self.shutdown.wait(10)
+                    continue
                 # Bookkeeping fallback for a sender crashing between DB commit
                 # and SetEvent. It never queries CST or delays normal completion.
                 active = self.store.active_runs()
@@ -211,9 +214,16 @@ class EventRunner(Runner):
         finally:
             change.close()
 
-    def execute_once(self) -> dict | None:
+    def execute_once(self, *, expected_run_id: str | None = None) -> dict | None:
         active = self.store.active_runs()
-        run = active[0] if active else self.store.next_run()
+        if expected_run_id is not None:
+            if active and (len(active) != 1 or active[0]["run_id"] != expected_run_id):
+                raise RuntimeError("Another claimed run owns the queue")
+            run = active[0] if active else self.store.next_run(expected_run_id=expected_run_id)
+            if run is None:
+                raise RuntimeError("Requested run is not executable. Check experiment state and queue.")
+        else:
+            run = active[0] if active else self.store.next_run()
         if run is None and self.batches.advance():
             run = self.store.next_run()
         self.current_run = run
@@ -230,7 +240,7 @@ class EventRunner(Runner):
                 if run["state"] == "prepared":
                     run = self.launch_waiter(run)
                 elif run["state"] in {"starting", "solving"}:
-                    return self.execute_once()
+                    return self.execute_once(expected_run_id=expected_run_id)
             elif original_state in {"starting", "solving"}:
                 directory = Path(run["run_directory"])
                 receipt_path = run["details"].get("response_path")
@@ -251,6 +261,27 @@ class EventRunner(Runner):
                               recovery_state=self.store.run(run["run_id"])["state"], resume_requested=False)
             self.completion(run)
             return run
+
+    def run_one(self, run_id: str) -> dict:
+        """Use the resident runner's lock and recovery path without starting any other job."""
+        try:
+            with submission_lock(self.state / "runner.lock"):
+                run = self.store.run(run_id)
+                if run["state"] in {"completed", "failed", "cancelled"}:
+                    return run
+                if (self.state / "runner_stop.request").exists():
+                    raise RuntimeError("Runner stop request is active")
+                self.execution = "foreground_single_run"
+                thread = threading.Thread(target=self.health, name="AutoCST-health", daemon=True)
+                thread.start()
+                try:
+                    return self.execute_once(expected_run_id=run_id)
+                finally:
+                    self.shutdown.set()
+                    thread.join(timeout=5)
+                    self.power(False)
+        finally:
+            self.queue_signal.close()
 
     def run_forever(self):
         with submission_lock(self.state / "runner.lock"):

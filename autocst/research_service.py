@@ -35,6 +35,17 @@ class ResearchService:
                 "runner": self.runner_status(), "solver_policy": "explicit_user_selected_cst_pid",
                 "long_run_boundary": "Submitted solver/export/metrics continue independently; Codex reasoning resumes when app is available"}
 
+    def inspect_session(self, cst_pid: int, creation_time: str | None = None) -> dict:
+        from .session import inspect_session
+        return inspect_session(cst_pid, creation_time)
+
+    def run_one(self, run_id: str) -> dict:
+        from .event_runner import EventRunner
+        run = self.store.run(run_id)
+        if run["state"] in {"completed", "cancelled", "failed"}:
+            return run
+        return EventRunner(self.root).run_one(run_id)
+
     def create_experiment(self, spec: dict) -> dict:
         if not isinstance(spec, dict):
             raise ValueError("Experiment specification must be an object")
@@ -92,10 +103,13 @@ class ResearchService:
         normalized = normalize_research_job(supplied)
         self.validate_contract(experiment, normalized)
         if not normalized.get("cst_pid"):
-            raise ValueError("Select the manually started CST instance with cst_pid")
+            raise ValueError("Select the intended CST instance with cst_pid")
         identity = get_process_identity(normalized["cst_pid"])
         if not identity["alive"]:
             raise ValueError("Selected CST process is not running")
+        if ("cst_creation_time" in normalized and
+                normalized["cst_creation_time"] != identity["creation_time"]):
+            raise ValueError("CST creation time does not match the selected session")
         normalized["cst_creation_time"] = identity["creation_time"]
         # Freeze a source file and history text, not a mutable path supplied by a chat.
         if normalized.get("history_path"):
