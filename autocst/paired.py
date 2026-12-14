@@ -48,15 +48,21 @@ def snapshot(root: Path, directory: Path):
         shutil.copyfile(file, folder / file.name)
 
 
-def check_capacity():
+def check_capacity(allow_serial=False):
     try:
         import psutil
     except ImportError as exc:
         raise RuntimeError("Install psutil in the active environment before using pair mode") from exc
     logical, available = psutil.cpu_count(), psutil.virtual_memory().available / 2**30
-    if not logical or logical < 8 or available < 8:
+    if logical and logical >= 8 and available >= 8:
+        workers = 2
+    elif allow_serial and logical and logical >= 4 and available >= 5:
+        workers = 1
+    elif allow_serial:
+        raise RuntimeError("Serial fallback requires 4 logical CPUs and 5 GiB free before launch")
+    else:
         raise RuntimeError("Pair mode requires 8 logical CPUs and 8 GiB free before launch")
-    return {"logical_cpus": logical, "available_gib": available}
+    return {"logical_cpus": logical, "available_gib": available, "lane_workers": workers}
 
 
 def validate_pair(requests):
@@ -91,10 +97,11 @@ def status(trial: Path) -> dict:
                      "solver_seconds": run["details"].get("solver_elapsed_seconds"),
                      "numerical_check": json.loads(check.read_text(encoding="utf-8")).get("passed")
                                         if check.exists() else None})
-    return {"pair_id": trial.name, "lanes": rows, "directory": str(trial)}
+    return {"pair_id": trial.name, "lanes": rows, "directory": str(trial),
+            "lane_workers": manifest.get("lane_workers", 2)}
 
 
-def execute_pair(root: Path, requests: list[dict], key: str) -> dict:
+def execute_pair(root: Path, requests: list[dict], key: str, *, allow_serial=False) -> dict:
     """Submit just two new experiments. A repeated key only reads the existing records."""
     requests = validate_pair(requests)
     if not isinstance(key, str) or not key.strip() or len(key) > 128:
@@ -116,7 +123,8 @@ def execute_pair(root: Path, requests: list[dict], key: str) -> dict:
             return replay()
         if service.store.active_runs() or any(r["state"] == "queued" for r in service.store.runs()):
             raise RuntimeError("Primary queue is busy")
-        capacity = check_capacity()
+        capacity = check_capacity(allow_serial)
+        workers = capacity.get("lane_workers", 2)
         for request in requests:
             job = request["job"]
             service.inspect_session(job["cst_pid"], job["cst_creation_time"])
@@ -134,13 +142,20 @@ def execute_pair(root: Path, requests: list[dict], key: str) -> dict:
             raise RuntimeError("Lane implementations differ. Neither lane was submitted.")
         records = [api.submit_job(item["prepared_id"], "paired-single") for api, item in prepared]
         write_json(trial / "pair.json", {"created": utc_now(), "runs": [r["run_id"] for r in records],
+                   "lane_workers": workers,
                    "labels": [r["spec"].get("name", lane) for r, lane in zip(records, ("a", "b"))]})
         start = time.monotonic()
         # Each runner owns a different PID, lock, SQLite store and native event namespace.
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            tasks = [pool.submit(api.run_one, record["run_id"]) for (api, _), record in zip(prepared, records)]
-            for task in tasks:
-                task.result()
+        if workers == 1:
+            for (api, _), record in zip(prepared, records):
+                # Recheck between jobs, since another program can consume available memory.
+                check_capacity(allow_serial=True)
+                api.run_one(record["run_id"])
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                tasks = [pool.submit(api.run_one, record["run_id"]) for (api, _), record in zip(prepared, records)]
+                for task in tasks:
+                    task.result()
         report = status(trial)
         write_json(trial / "outcome.json", {**report, "worker_wall_seconds": time.monotonic() - start})
         return report
@@ -151,6 +166,8 @@ def main():
     parser.add_argument("--lane", action="append", nargs=4, required=True, metavar=("SPEC", "JOB", "PID", "CREATED"))
     parser.add_argument("--reason", required=True)
     parser.add_argument("--key", required=True)
+    parser.add_argument("--allow-serial", action="store_true",
+                        help="Allow sequential solves if there is only capacity for one worker")
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
     requests = []
@@ -161,7 +178,7 @@ def main():
     if not args.execute:
         print(json.dumps(validate_pair(requests), allow_nan=False, indent=2))
         return 0
-    report = execute_pair(Path(__file__).resolve().parents[1], requests, args.key)
+    report = execute_pair(Path(__file__).resolve().parents[1], requests, args.key, allow_serial=args.allow_serial)
     print(json.dumps(report, allow_nan=False, indent=2))
     return 0 if all(row["state"] == "completed" and row["numerical_check"] for row in report["lanes"]) else 1
 

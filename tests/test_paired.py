@@ -55,6 +55,37 @@ class PairTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         check_capacity()
 
+    def test_serial_fallback_is_explicit_and_does_not_relax_dual_gate(self):
+        for cpus, free, workers in ((8, 5, 1), (4, 12, 1), (8, 8, 2), (16, 4, 0), (3, 10, 0)):
+            fake = SimpleNamespace(cpu_count=lambda: cpus,
+                                   virtual_memory=lambda: SimpleNamespace(available=free * 2**30))
+            with self.subTest(cpus=cpus, free=free), patch.dict(sys.modules, {"psutil": fake}):
+                if workers < 2:
+                    with self.assertRaises(RuntimeError):
+                        check_capacity()
+                if workers:
+                    self.assertEqual(check_capacity(True)["lane_workers"], workers)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Serial"):
+                        check_capacity(True)
+
+    @patch("autocst.paired.check_capacity", return_value={"lane_workers": 1})
+    @patch.object(ResearchService, "inspect_session")
+    @patch("autocst.research_service.get_process_identity",
+           side_effect=lambda pid: {"pid": pid, "alive": True, "creation_time": str(pid * 100)})
+    def test_serial_runs_in_order_and_replay_never_launches(self, identity, probe, capacity):
+        seen = []
+        def run(api, rid):
+            seen.append(api.root.name)
+            api.store.update_run(rid, "completed", "completed")
+        with patch.object(ResearchService, "run_one", run), patch("autocst.paired.ThreadPoolExecutor") as pool:
+            first = execute_pair(self.root, self.requests, "serial", allow_serial=True)
+            self.assertEqual(execute_pair(self.root, self.requests, "serial"), first)
+        pool.assert_not_called()
+        self.assertEqual(seen, ["a", "b"])
+        self.assertEqual(first["lane_workers"], 1)
+        self.assertEqual(capacity.call_count, 3)
+
     @patch("autocst.paired.check_capacity", return_value={})
     @patch.object(ResearchService, "inspect_session", side_effect=[{}, RuntimeError("unavailable")])
     def test_second_probe_fails_before_submission(self, probe, capacity):

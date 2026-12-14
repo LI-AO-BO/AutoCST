@@ -16,7 +16,7 @@ METASURFACE_DEFAULTS = {
     "mesh_steps_per_wavelength": 10,
 }
 SPLIT_FIELDS = {"split_gap_mm", "patch_y_mm", "polarization_deg", "floquet_modes", "gap_mesh_divisions",
-                "bridge_width_mm",
+                "bridge_width_mm", "center_field_monitors",
                 "min_adaptation_passes", "max_adaptation_passes", "deembed_in_post"}
 METASURFACE_FIELDS = set(METASURFACE_DEFAULTS) | {"mesh_cells_per_box"} | SPLIT_FIELDS
 
@@ -81,6 +81,10 @@ def metasurface_parameters(parameters: dict | None = None) -> dict:
             p["gap_mesh_divisions"] = int(div)
         if "bridge_width_mm" in p and not 0 < p["bridge_width_mm"] <= p["patch_y_mm"]:
             raise ValueError("A finite-width bridge must fit within both facing metal edges")
+        if "center_field_monitors" in p:
+            if p["center_field_monitors"] not in (0, 1):
+                raise ValueError("center_field_monitors must be the integer 0 or 1")
+            p["center_field_monitors"] = int(p["center_field_monitors"])
     if not 2 <= p["period_mm"] <= 100:
         raise ValueError("period_mm must lie in [2,100]")
     if not 0.01 * p["period_mm"] <= p["patch_mm"] <= 0.98 * p["period_mm"]:
@@ -369,6 +373,19 @@ End If
 End With
 '''
         script = script.replace("With MeshAdaption3D\n", settings + "With MeshAdaption3D\n", 1)
+    if p.get("center_field_monitors"):
+        # The CST 2025 H-field monitor also records surface current. Export/plot
+        # availability has to be checked on the actual result tree after solving.
+        for field in ("Efield", "Hfield"):
+            script += f'''With Monitor
+    .Reset
+    .Name "AutoCST_{field}_center"
+    .Domain "Frequency"
+    .FieldType "{field}"
+    .Frequency "(fmin_ghz+fmax_ghz)/2"
+    .Create
+End With
+'''
     return script
 
 
@@ -414,6 +431,9 @@ def metasurface_metadata(parameters: dict) -> dict:
             "phase_deembedding_mm": -p["air_height_mm"],
             "requested_bridge_width_mm": p.get("bridge_width_mm"),
             "bridge_width_measured": False,
+            "requested_field_monitors": ({"frequency_ghz": (p["fmin_ghz"] + p["fmax_ghz"]) / 2,
+                                          "types": ["Efield", "Hfield"]}
+                                         if p.get("center_field_monitors") else None),
             "requested_gap_max_edge_mm": (p["split_gap_mm"] / p["gap_mesh_divisions"]
                                            if "gap_mesh_divisions" in p else None),
             "native_reference_offset_mm": 0.0 if p.get("deembed_in_post") else -p["air_height_mm"],

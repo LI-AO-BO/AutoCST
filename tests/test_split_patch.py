@@ -86,6 +86,19 @@ class SplitPatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             metasurface_parameters({**p, "gap_mesh_divisions": 2.1})
 
+    def test_optional_frequency_field_monitors_preserve_default(self):
+        self.assertNotIn("With Monitor", render_history(self.job))
+        self.job["parameters"]["center_field_monitors"] = 1
+        history = render_history(self.job)
+        self.assertEqual(history.count("With Monitor"), 2)
+        self.assertEqual(history.count('.Frequency "(fmin_ghz+fmax_ghz)/2"'), 2)
+        for key in ("Efield", "Hfield"):
+            self.assertIn(f'.FieldType "{key}"', history)
+        parameters = {"split_gap_mm": .4, "center_field_monitors": 1}
+        self.assertEqual(metasurface_metadata(parameters)["requested_field_monitors"]["frequency_ghz"], 10)
+        with self.assertRaises(ValueError):
+            metasurface_parameters({**parameters, "center_field_monitors": 2})
+
     def test_face_requires_declared_width_and_verified_terminals(self):
         self.job["parameters"]["bridge_width_mm"] = .5
         request = normalize_research_job(self.job)
