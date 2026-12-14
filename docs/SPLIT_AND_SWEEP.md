@@ -19,6 +19,8 @@ CST 的 Optimizer 是另一个入口。选择目标、可调参数、约束和�
 
 - `patch_mm` 为两片金属与中间缝隙的总 x 向跨度，`patch_y_mm` 为 y 向长度。用 `split_gap_mm` 启用分裂拓扑。不指定任何分裂字段时保留原方片模板及其历史文本。
 - 在两块金属相对内侧面之间接一只居中元件。点 1 在右，点 2 在左，z 取金属厚度中点。移除元件及专用负载参数并单独登记空载模型即可测开缝对照。禁止在显式负载两端遗留并联测试端口。
+- 线元件 `LumpedElement` 默认半径为零。有限宽度的 `LumpedFaceElement` 通过 `bridge_width_mm` 启用。宽度沿 y，须为正并落在面对面的金属范围内。建模时分别在两个端点沿 y 取一条边，用 `Pick.AddEdge` 定义这两条边。创建后核实元件类型、电路参数、端点中心与方向。工程历史记录请求宽度，接口未独立量出实际宽度。使用前检查三维视图和剖分。
+- 模型中使用的 `split_gap_mm` 与 `bridge_width_mm` 均须在实验中声明为固定参数或有界变量。线与面的电流分布不同，比较两种模型要另立对照。单次内部阈值合格时，仍应加密网格检查局部电压和复反射，必要时单独检查空气层、模态截断及极化。小信号研究还需把变化量和独立计算间的数值差比较。
 - 法向入射。`polarization_deg` 为基本模式相对 Floquet 端口 u 轴请求的角度，取 0 或 90。用 CST 模式图和正交极化对照核对方向。`floquet_modes` 允许 18 或 30。空气侧频带限制在第一衍射级次以下。功率只加两个传播模式。
 - 可选 `gap_mesh_divisions` 为 2 到 20 的整数。在缝中央设置长宽等于缝宽、厚度等于金属厚度的真空网格块。调用 `Solid.SetMeshStepwidthTet` 请求最大边长为缝宽除以该数值。核对实际网格和结果变化，命令本身不能证明网格中有多少条边。
 - `min_adaptation_passes` 和 `max_adaptation_passes` 默认 3、8，允许 3 到 16，维持 ΔS ≤ 0.02。对敏感结构要独立改变局部网格和最低轮数，核对复反射与局部读数。单次提前达标可能低估误差。
@@ -49,7 +51,39 @@ $session = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
 
 2026-12-14 的两点实测调用耗时 86.80 秒。0.20 和 0.30 pF 分别对应原生编号 1 和 2。首点与同设置独立求解的中心复反射差为 1.12 × 10⁻⁸。末次 ΔS 分别为 0.00692 和 0.11145。第二点虽然满足电容端口关系，仍未通过内部网格阈值。结果来自一次工具探针，示例配置只用于演示输入格式。
 
-## 验证两个可见实例
+## 在两个可见实例上运行新工况
+
+下面的 PowerShell 示例用一对独立的研究目录比较两个极化。在最后一行执行前，先检查上一行打印的方案。`psutil` 仅用于双实例的资源检查。使用本机允许的并发许可和两个专用窗口，保持窗口可见。工具不根据一个瞬时 CPU 百分数自动增加并发数。
+
+```powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -m pip install 'psutil>=5.9,<8'
+$key = "pol-" + [guid]::NewGuid().ToString('N')
+$folder = New-Item -ItemType Directory -Path ".autocst\$key"
+$spec = Get-Content -Raw examples/split-patch-experiment.json | ConvertFrom-Json
+$job = Get-Content -Raw examples/split-patch-job.json | ConvertFrom-Json
+$spec.model.fixed_parameters | Add-Member NoteProperty bridge_width_mm 0.5
+$job.parameters | Add-Member NoteProperty bridge_width_mm 0.5
+$job.PSObject.Properties.Remove('cst_pid')
+$spec | ConvertTo-Json -Depth 12 | Set-Content "$folder\spec.json" -Encoding utf8
+foreach ($pol in 0,90) {
+    $job.parameters.polarization_deg = $pol
+    $job | ConvertTo-Json -Depth 12 | Set-Content "$folder\job-$pol.json" -Encoding utf8
+}
+$a = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
+$b = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
+$pair = @('-m','autocst.paired','--key',$key,'--reason','Compare the two polarizations',
+          '--lane',"$folder\spec.json","$folder\job-0.json",$a.cst_pid,$a.cst_creation_time,
+          '--lane',"$folder\spec.json","$folder\job-90.json",$b.cst_pid,$b.cst_creation_time)
+& $py @pair
+& $py @pair --execute
+```
+
+每路仅限一个结构化频域单元任务，至多 600 秒，模板各设 4 个 CPU。入口检查至少 8 个逻辑处理器和 8 GiB 可用内存。两次会话探测核实进程身份，随后每路还会检查打开的工程有无运行中的求解。两个工作进程使用分开的原生事件、数据库和本地目录。主队列繁忙时不启动这对任务。大模型要另测内存需求，启动检查无法预知峰值。
+
+`--key` 标识一对任务。重复执行**最后一行**仅查看原任务，不会重新提交。相同键搭配不同输入会被拒绝。重新执行创建 `$key` 的行将产生新的试验。计算期间保留前台 Python 进程。结果在 `.autocst/paired/<编号>/{a,b}/.autocst/research_runs/`。查看 `pair.json` 的两个运行编号和 `outcome.json` 的各路检查与用时。若中断或任一路失败，先检查两个实例和原来的记录，避免重复计费。该入口不提供跨进程崩溃后的自动双路续算。
+
+## 复核两个可见实例的加速效果
 
 从两个已有且内部数值检查通过的短周期单元记录中，复用各自的参数和建模历史。两条命令使用当前用户已获准的本机求解资源。按本机许可证条款和内存余量决定是否运行。此基准不修改全局权限、许可设置或常驻队列的串行规则。
 

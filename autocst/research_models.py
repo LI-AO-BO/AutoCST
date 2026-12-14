@@ -16,6 +16,7 @@ METASURFACE_DEFAULTS = {
     "mesh_steps_per_wavelength": 10,
 }
 SPLIT_FIELDS = {"split_gap_mm", "patch_y_mm", "polarization_deg", "floquet_modes", "gap_mesh_divisions",
+                "bridge_width_mm",
                 "min_adaptation_passes", "max_adaptation_passes", "deembed_in_post"}
 METASURFACE_FIELDS = set(METASURFACE_DEFAULTS) | {"mesh_cells_per_box"} | SPLIT_FIELDS
 
@@ -78,6 +79,8 @@ def metasurface_parameters(parameters: dict | None = None) -> dict:
             if div != int(div) or not 2 <= div <= 20 or p["split_gap_mm"] > p["patch_y_mm"]:
                 raise ValueError("Use 2..20 gap divisions and a mesh box within the facing edges")
             p["gap_mesh_divisions"] = int(div)
+        if "bridge_width_mm" in p and not 0 < p["bridge_width_mm"] <= p["patch_y_mm"]:
+            raise ValueError("A finite-width bridge must fit within both facing metal edges")
     if not 2 <= p["period_mm"] <= 100:
         raise ValueError("period_mm must lie in [2,100]")
     if not 0.01 * p["period_mm"] <= p["patch_mm"] <= 0.98 * p["period_mm"]:
@@ -129,6 +132,8 @@ def normalize_research_job(job: dict) -> dict:
     base = {key: value for key, value in parameters.items() if key in geometry_names}
     if kind == "metasurface":
         parameters = {**metasurface_parameters(base), **extra}
+        if "bridge_width_mm" in parameters and (not isinstance(elements, list) or len(elements) != 1):
+            raise ValueError("bridge_width_mm requires exactly one split-cell load")
     elif kind == "waveguide":
         parameters = {**waveguide_parameters(base), **extra}
     else:
@@ -380,7 +385,8 @@ def render_history(job: dict) -> str:
         script = _parameter_history(extra) + "\n" + waveguide_history(geometry) if extra else waveguide_history(geometry)
     else:
         script = _parameter_history(parameters) + "\n" + normalized.get("base_history_text", normalized["history_text"]) + "\n"
-    return script + render_lumped_history(normalized.get("lumped_elements", []), parameters)
+    width = parameters.get("bridge_width_mm") if normalized["kind"] == "metasurface" else None
+    return script + render_lumped_history(normalized.get("lumped_elements", []), parameters, face_width_mm=width)
 
 
 def surface_reflection(frequency_ghz: list, reflection: list, air_height_mm: float) -> list:
@@ -406,6 +412,8 @@ def metasurface_metadata(parameters: dict) -> dict:
             "propagating_reflection_modes": ["TE(0,0)", "TM(0,0)"],
             "phase_reference_plane_z_mm": p["substrate_height_mm"] + p["metal_thickness_mm"],
             "phase_deembedding_mm": -p["air_height_mm"],
+            "requested_bridge_width_mm": p.get("bridge_width_mm"),
+            "bridge_width_measured": False,
             "requested_gap_max_edge_mm": (p["split_gap_mm"] / p["gap_mesh_divisions"]
                                            if "gap_mesh_divisions" in p else None),
             "native_reference_offset_mm": 0.0 if p.get("deembed_in_post") else -p["air_height_mm"],

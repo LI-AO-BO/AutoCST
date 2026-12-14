@@ -157,8 +157,12 @@ def lumped_metadata(elements, parameters: dict) -> dict:
             "scope": "Ideal passive linear RLC; no nonlinear device or parasitic-model validation"}
 
 
-def render_lumped_history(elements, parameters: dict, *, sweep_capacitance: str | None = None) -> str:
+def render_lumped_history(elements, parameters: dict, *, sweep_capacitance: str | None = None,
+                          face_width_mm: float | None = None) -> str:
     resolved = lumped_metadata(elements, parameters)["elements"]
+    if face_width_mm is not None:
+        if len(resolved) != 1 or _finite(face_width_mm) <= 0:
+            raise ValueError("A finite-width bridge requires a single element and positive width")
     if sweep_capacitance is not None:
         if (not _IDENTIFIER.fullmatch(sweep_capacitance) or sweep_capacitance not in parameters
                 or len(elements) != 1 or elements[0].get("capacitance_pf") != sweep_capacitance):
@@ -193,10 +197,21 @@ Dim autoCST_LEZ2 As Double
         c_expression = f"{sweep_capacitance}*1e-12" if sweep_capacitance else f"{c:.17g}"
         p1, p2 = element["point1_mm"], element["point2_mm"]
         point = lambda values: ", ".join(f'"{value:.17g}"' for value in values)
+        target, picked, pick, tail, reset_picks = "LumpedElement", "False", "", '    .SetRadius "0"', ""
+        if face_width_mm is not None:
+            # Two parallel edges in the global WCS, in the same order as the terminal arrows.
+            # GetCoordinates checks their centers. It does not independently measure width.
+            def edge(v):
+                x, y, z = v
+                coords = (x, y-face_width_mm/2, z, x, y+face_width_mm/2, z)
+                return "Pick.AddEdge " + ", ".join(f"{q:.17g}" for q in coords) + "\n"
+            pick = "Pick.ClearAllPicks\n" + edge(p1) + edge(p2)
+            target, picked = "LumpedFaceElement", "True"
+            tail, reset_picks = '    .UseProjection "False"', "Pick.ClearAllPicks\n"
         script += f'''If LumpedElement.GetProperties("{name}", {properties}) Then
     Err.Raise 513, "AutoCST", "Lumped name already exists: {name}"
 End If
-With LumpedElement
+{pick}With {target}
     .Reset
     .SetName "{name}"
     .Folder ""
@@ -204,14 +219,14 @@ With LumpedElement
     .SetR "{r:.17g}"
     .SetL "{l:.17g}"
     .SetC "{c_expression}"
-    .SetP1 "False", {point(p1)}
-    .SetP2 "False", {point(p2)}
+    .SetP1 "{picked}", {point(p1)}
+    .SetP2 "{picked}", {point(p2)}
     .SetInvert "False"
     .SetMonitor "{str(element['monitor'])}"
-    .SetRadius "0"
+{tail}
     .Create
 End With
-If Not LumpedElement.GetProperties("{name}", {properties}) Then
+{reset_picks}If Not LumpedElement.GetProperties("{name}", {properties}) Then
     Err.Raise 513, "AutoCST", "Cannot read created lumped properties: {name}"
 End If
 If LCase(autoCST_LEType) <> "{kind}" Then

@@ -63,7 +63,8 @@ def plan(spec: dict, job: dict, parameter: str, points: list[float]) -> dict:
     # Parameters are defined once from Python. A StoreParameter statement in
     # history would overwrite the current sweep value when the model rebuilds.
     geometry_body = script[script.index("ChangeSolverType "):]
-    history = geometry_body + render_lumped_history(jobs[0]["lumped_elements"], p, sweep_capacitance=parameter)
+    history = geometry_body + render_lumped_history(jobs[0]["lumped_elements"], p, sweep_capacitance=parameter,
+                                                    face_width_mm=p.get("bridge_width_mm"))
     samples = ";".join(format(v, ".15g") for v in points)
     macro = f'''Sub Main()
 With ParameterSweep

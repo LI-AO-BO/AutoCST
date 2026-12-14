@@ -74,6 +74,16 @@ class NativeSweepTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan(self.spec, job, "load_pf", [.2, .3])
 
+    def test_face_sweep_rebuilds_the_same_edges_and_variable_capacitance(self):
+        self.job["parameters"]["bridge_width_mm"] = .5
+        self.spec["model"]["fixed_parameters"]["bridge_width_mm"] = .5
+        history = plan(self.spec, self.job, "load_pf", [.2, .3])["history"]
+        self.assertIn("With LumpedFaceElement", history)
+        self.assertEqual(history.count("Pick.AddEdge "), 2)
+        self.assertIn('.SetC "load_pf*1e-12"', history)
+        self.assertIn('RestoreDoubleParameter("load_pf")', history)
+        self.assertNotIn("StoreParameter", history)
+
     def test_order_is_not_used_to_label_native_ids(self):
         result = analyze(Archive(), self.recipe, self.folder)
         self.assertTrue(result["terminal_and_power_checks"])

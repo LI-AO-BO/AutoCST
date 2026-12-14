@@ -85,3 +85,44 @@ class SplitPatchTests(unittest.TestCase):
         self.assertAlmostEqual(metasurface_metadata(p)["requested_gap_max_edge_mm"], 0.04)
         with self.assertRaises(ValueError):
             metasurface_parameters({**p, "gap_mesh_divisions": 2.1})
+
+    def test_face_requires_declared_width_and_verified_terminals(self):
+        self.job["parameters"]["bridge_width_mm"] = .5
+        request = normalize_research_job(self.job)
+        with self.assertRaisesRegex(ValueError, "bridge_width_mm"):
+            ResearchService.validate_contract({"spec": self.spec}, request)
+        self.spec["model"]["fixed_parameters"]["bridge_width_mm"] = .5
+        ResearchService.validate_contract({"spec": self.spec}, request)
+        text = render_history(self.job)
+        self.assertEqual(text.count("With LumpedFaceElement"), 1)
+        self.assertEqual(text.count("Pick.ClearAllPicks"), 2)
+        self.assertNotIn(".SetRadius", text)
+        edges = [list(map(float, line[13:].split(","))) for line in text.splitlines()
+                 if line.startswith("Pick.AddEdge ")]
+        self.assertEqual(len(edges), 2)
+        for edge, x in zip(edges, (.2, -.2)):
+            self.assertEqual(len(edge), 6)
+            for got, expected in zip(edge, [x, -.25, 1.2175, x, .25, 1.2175]):
+                self.assertAlmostEqual(got, expected)
+        self.assertIn('.SetP1 "True"', text)
+        self.assertIn('.SetP2 "True"', text)
+        self.assertIn('If Not LumpedElement.GetProperties("Bridge"', text)
+        self.assertIn('LumpedElement.GetCoordinates("Bridge"', text)
+        self.assertEqual(render_history(request), text)
+        info = metasurface_metadata({"split_gap_mm": .4, "bridge_width_mm": .5})
+        self.assertEqual(info["requested_bridge_width_mm"], .5)
+        self.assertFalse(info["bridge_width_measured"])
+
+    def test_declared_square_cannot_become_a_split_patch(self):
+        job = normalize_research_job({"kind": "metasurface", "parameters": {"split_gap_mm": .4}})
+        with self.assertRaisesRegex(ValueError, "split_gap_mm"):
+            ResearchService.validate_contract({"spec": {"model": {"kind": "metasurface"}}}, job)
+
+    def test_missing_load_or_unsupported_width(self):
+        for width in (0, -1, 7.1, float("nan"), True):
+            with self.subTest(width=width), self.assertRaises(ValueError):
+                normalize_research_job({**self.job, "parameters": {**self.job["parameters"],
+                                                                   "bridge_width_mm": width}})
+        with self.assertRaisesRegex(ValueError, "one split-cell load"):
+            normalize_research_job({"kind": "metasurface",
+                                    "parameters": {"split_gap_mm": .4, "bridge_width_mm": .5}})

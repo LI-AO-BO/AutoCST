@@ -79,6 +79,12 @@ class ResearchService:
         if model.get("kind") and job["kind"] != model["kind"]:
             raise ValueError("Model kind differs from the experiment; revise the experiment explicitly")
         parameters = job.get("parameters", {})
+        # A line and a face across the same gap are different physical models.
+        if job["kind"] == "metasurface":
+            declared_keys = set(model.get("fixed_parameters", {})) | set(spec.get("parameter_bounds", {}))
+            missing = ({"split_gap_mm", "bridge_width_mm"} & set(parameters)) - declared_keys
+            if missing:
+                raise ValueError(f"Declare topology parameters as fixed or bounded: {sorted(missing)}")
         for name, value in model.get("fixed_parameters", {}).items():
             if parameters.get(name) != value:
                 raise ValueError(f"Fixed model parameter changed: {name}; revise the experiment")
