@@ -54,12 +54,15 @@ def _load_cst():
 
 def _parse_solver_log(text: str) -> dict:
     """Read observed CST 2025 English log records, retaining the raw log separately."""
-    sources = re.findall(r"Stimulation port\s*:\s*(\S+)\s+Mode number\s*:\s*(\d+)", text)
+    # Discrete ports have no mode line. Keep the observed port with a null mode,
+    # instead of dropping the column or assigning it a fictitious waveguide mode.
+    sources = re.findall(r"Stimulation port[ \t]*:[ \t]*(\S+)(?:\s+Mode number\s*:\s*(\d+))?", text)
     passes = [int(value) for value in re.findall(r"Adaptive mesh refinement pass\s+(\d+)", text)]
     cells = [int(value) for value in re.findall(r"Number of mesh cells\s*:\s*(\d+)", text)]
     deltas = [float(value) for value in re.findall(r"All S-Parameters\s*:\s*([\d.eE+-]+)", text)]
     return {"source_records": len(sources),
-            "observed_sources": [{"port": port, "mode": int(mode)} for port, mode in sorted(set(sources))],
+            "observed_sources": [{"port": port, "mode": int(mode) if mode else None}
+                                 for port, mode in sorted(set(sources))],
             "only_zmax_mode_1": bool(sources) and set(sources) == {("Zmax", "1")},
             "adaptation_passes": max(passes) if passes else None,
             "initial_mesh_cells": cells[0] if cells else None,

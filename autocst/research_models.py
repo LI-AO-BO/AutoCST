@@ -144,6 +144,8 @@ def normalize_research_job(job: dict) -> dict:
         parameters = _numbers(parameters)
     if "lumped_elements" in job:
         normalized["lumped_elements"] = normalize_lumped_elements(elements, parameters)
+        if kind != "history" and any("face_width_y_mm" in item for item in elements):
+            raise ValueError("Per-element face widths require a reviewed history job")
         loading = lumped_metadata(normalized["lumped_elements"], parameters)
         if kind == "metasurface":
             half = parameters["period_mm"] / 2

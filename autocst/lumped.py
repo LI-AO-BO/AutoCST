@@ -100,7 +100,7 @@ def referenced_parameters(elements) -> set[str]:
 def normalize_lumped_elements(elements, parameters: dict) -> list[dict]:
     referenced_parameters(elements)
     result, names = [], set()
-    fields = {"name", "type", "monitor", *VALUE_FIELDS, *POINT_FIELDS}
+    fields = {"name", "type", "monitor", "face_width_y_mm", *VALUE_FIELDS, *POINT_FIELDS}
     for element in elements:
         unknown = set(element) - fields
         if unknown:
@@ -135,6 +135,14 @@ def normalize_lumped_elements(elements, parameters: dict) -> list[dict]:
             canonical[field] = [value.strip() if isinstance(value, str) else _finite(value) for value in raw]
         if math.dist(*points) <= 1e-12:
             raise ValueError("Lumped endpoints must be distinct")
+        if "face_width_y_mm" in element:
+            width = _finite(element["face_width_y_mm"])
+            if width <= 0 or points[0][1] != points[1][1]:
+                raise ValueError("A y-directed face requires positive width and a gap in the xz plane")
+            y = points[0][1]
+            if not (math.isfinite(y-width/2) and math.isfinite(y+width/2) and y-width/2 < y+width/2):
+                raise ValueError("Invalid or unresolvable face edges")
+            canonical["face_width_y_mm"] = width
         result.append(canonical)
     return result
 
@@ -198,12 +206,15 @@ Dim autoCST_LEZ2 As Double
         p1, p2 = element["point1_mm"], element["point2_mm"]
         point = lambda values: ", ".join(f'"{value:.17g}"' for value in values)
         target, picked, pick, tail, reset_picks = "LumpedElement", "False", "", '    .SetRadius "0"', ""
-        if face_width_mm is not None:
+        if face_width_mm is not None and "face_width_y_mm" in element:
+            raise ValueError("Specify the bridge width only once")
+        width = element.get("face_width_y_mm", face_width_mm)
+        if width is not None:
             # Two parallel edges in the global WCS, in the same order as the terminal arrows.
             # GetCoordinates checks their centers. It does not independently measure width.
             def edge(v):
                 x, y, z = v
-                coords = (x, y-face_width_mm/2, z, x, y+face_width_mm/2, z)
+                coords = (x, y-width/2, z, x, y+width/2, z)
                 return "Pick.AddEdge " + ", ".join(f"{q:.17g}" for q in coords) + "\n"
             pick = "Pick.ClearAllPicks\n" + edge(p1) + edge(p2)
             target, picked = "LumpedFaceElement", "True"
