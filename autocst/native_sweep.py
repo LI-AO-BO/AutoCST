@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 import uuid
 
+from .library_stack import apply_to_cell, read_stack
 from .lumped import lumped_metadata, render_lumped_history
 from .process_identity import matches_process
 from .research_backend import _load_cst
@@ -34,7 +35,7 @@ def plan(spec: dict, job: dict, parameter: str, points: list[float]) -> dict:
         raise ValueError("Select a dedicated load parameter with declared bounds")
     if job.get("kind") != "metasurface" or "split_gap_mm" not in job.get("parameters", {}):
         raise ValueError("Native capacitance sweep requires the split cell template")
-    if set(job) - {"kind", "parameters", "lumped_elements", "solve", "preview_seconds",
+    if set(job) - {"kind", "parameters", "lumped_elements", "solve", "preview_seconds", "library_stack",
                    "timeout_seconds", "cst_pid", "cst_creation_time"}:
         raise ValueError("Only structured split-template inputs are supported by the native sweep")
     if not job.get("solve", True):
@@ -49,6 +50,7 @@ def plan(spec: dict, job: dict, parameter: str, points: list[float]) -> dict:
     jobs = []
     for value in points:
         request = dict(job, parameters={**job["parameters"], parameter: value}, timeout_seconds=limit)
+        request.pop("library_stack", None)  # profile is checked and bound to this native operation only
         item = normalize_research_job(request)
         ResearchService.validate_contract({"spec": spec}, item)
         load = lumped_metadata(item["lumped_elements"], item["parameters"])["elements"][0]
@@ -63,6 +65,11 @@ def plan(spec: dict, job: dict, parameter: str, points: list[float]) -> dict:
     # Parameters are defined once from Python. A StoreParameter statement in
     # history would overwrite the current sweep value when the model rebuilds.
     geometry_body = script[script.index("ChangeSolverType "):]
+    materials = {}
+    if "library_stack" in job:
+        stack = read_stack(job["library_stack"])
+        geometry_body = apply_to_cell(geometry_body, geometry, stack)
+        materials = {"library_stack": stack}
     history = geometry_body + render_lumped_history(jobs[0]["lumped_elements"], p, sweep_capacitance=parameter,
                                                     face_width_mm=p.get("bridge_width_mm"))
     samples = ";".join(format(v, ".15g") for v in points)
@@ -76,7 +83,7 @@ With ParameterSweep
 End With
 End Sub
 '''
-    return {"spec": spec, "job": jobs[0], "requested_job": job, "parameter": parameter, "points_pf": points,
+    return {**materials, "spec": spec, "job": jobs[0], "requested_job": job, "parameter": parameter, "points_pf": points,
             "history": history, "macro": macro, "call_timeout_seconds": total,
             "scope": "One CST-native batch. Timeout applies to the macro call, not individual points."}
 
@@ -131,6 +138,16 @@ def analyze(module, recipe: dict, out: Path) -> dict:
         "z": (rf"1D Results\Lumped Elements\Impedances\{name} [Zmax(1)]", "Impedance / Ohm"),
         "stim": (r"1D Results\Power\Excitation [Zmax(1)]\Power Stimulated", "W"),
     }
+    stack = recipe.get("library_stack")
+    powers = {}
+    if stack:
+        powers = {"metal": "Loss in Metals", "dielectric": "Loss in Dielectrics",
+                  "lumped": "Loss in Lumped Elements", "outgoing": "Power Outgoing all Ports",
+                  "accepted": "Power Accepted",
+                  "copper": "Loss per Material\\Metal loss in " + stack["copper"]["name"],
+                  "board": "Loss per Material\\Volume loss in " + stack["board"]["name"]}
+        prefix = "1D Results\\Power\\Excitation [Zmax(1)]\\"
+        paths.update({k: (prefix + title, "W") for k, title in powers.items()})
     available = list(module.get_run_ids(paths["co"][0], skip_nonparametric=True))
     write_json(out / "native_ids.json", {"ids": available, "paths": paths, "tree": list(module.get_tree_items())})
     points, seen, rows, summaries = recipe["points_pf"], set(), [], []
@@ -159,7 +176,8 @@ def analyze(module, recipe: dict, out: Path) -> dict:
             raise ValueError("Requested native frequency grid was not returned")
         if p.get("deembed_in_post"):
             for k in ("co", "cross"):
-                traces[k] = surface_reflection(grid, traces[k], p["air_height_mm"])
+                eps = recipe.get("library_stack", {}).get("air", {}).get("epsilon_r", 1.)
+                traces[k] = surface_reflection(grid, traces[k], p["air_height_mm"] * math.sqrt(eps))
         z_error, vi_error, balance = [], [], []
         for idx, f in enumerate(grid):
             v, i, z = (traces[k][idx] for k in ("v", "i", "z"))
@@ -169,9 +187,28 @@ def analyze(module, recipe: dict, out: Path) -> dict:
                 raise ValueError("Unreadable gap current or source power")
             z_error.append(abs((z-ideal)/ideal))
             vi_error.append(abs((v/i-ideal)/ideal))
-            balance.append(abs(abs(co)**2 + abs(cross)**2 - 1))
+            fraction = abs(co)**2 + abs(cross)**2
+            extra = []
+            if stack:
+                if any(abs(traces[k][idx].imag) > 1e-10 for k in powers):
+                    raise ValueError("Power curves must be real")
+                w = {k: traces[k][idx].real for k in powers}
+                if min(w.values()) < -1e-9 * stim.real:
+                    raise ValueError("Negative native power in a passive cell")
+                # Per-material traces are independent checks, not additional sinks.
+                lost = w["metal"] + w["dielectric"] + w["lumped"]
+                errors = [abs(fraction + lost / stim.real - 1),
+                          abs(fraction - w["outgoing"] / stim.real),
+                          abs(w["accepted"] - lost) / stim.real,
+                          abs(w["metal"] - w["copper"]) / stim.real,
+                          abs(w["dielectric"] - w["board"]) / stim.real,
+                          abs(w["lumped"]) / stim.real]
+                balance.append(max(errors))
+                extra = [*w.values(), max(errors)]
+            else:
+                balance.append(abs(fraction - 1))
             rows.append([native_id, value, f, co.real, co.imag, cross.real, cross.imag,
-                         v.real, v.imag, i.real, i.imag, z.real, z.imag, stim.real])
+                         v.real, v.imag, i.real, i.imag, z.real, z.imag, stim.real, *extra])
         summaries.append({"native_run_id": native_id, "capacitance_pf": value, "samples": len(grid),
                           "max_z_relative_error": max(z_error), "max_vi_relative_error": max(vi_error),
                           "max_power_error": max(balance), **adaptive_check(module, native_id, p)})
@@ -179,15 +216,20 @@ def analyze(module, recipe: dict, out: Path) -> dict:
         raise ValueError("Missing native sweep points. Do not substitute run ID zero or infer results by order.")
     with (out / "points.csv").open("x", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow("native_id,capacitance_pf,frequency_ghz,co_re,co_im,cross_re,cross_im,"
-                        "v_native_re,v_native_im,i_native_re,i_native_im,z_re,z_im,p_stim_w".split(","))
+        header = ("native_id,capacitance_pf,frequency_ghz,co_re,co_im,cross_re,cross_im,"
+                  "v_native_re,v_native_im,i_native_re,i_native_im,z_re,z_im,p_stim_w").split(",")
+        if stack:
+            header += [f"p_{k}_w" for k in powers] + ["max_balance_error"]
+        writer.writerow(header)
         writer.writerows(rows)
     return {"points": summaries, "points_sha256": sha256(out / "points.csv"),
             "all_adaptive_thresholds_met": all(s["adaptive_threshold_met"] is True for s in summaries),
             "terminal_and_power_checks": all(s["max_z_relative_error"] <= 1e-4
                                              and s["max_vi_relative_error"] <= 1e-4
                                              and s["max_power_error"] <= 0.01 for s in summaries),
-            "scope": "CST native run IDs, V/I and two reflected propagating modes. No mesh or hardware validation."}
+            "scope": ("CST native run IDs, V/I, both propagating modes and dissipative power partitions. "
+                      "No independent mesh or hardware validation." if stack else
+                      "CST native run IDs, V/I and two reflected propagating modes. No mesh or hardware validation.")}
 
 
 def _check_projects(de, keep_open: Path | None, sweep: Path | None = None):
