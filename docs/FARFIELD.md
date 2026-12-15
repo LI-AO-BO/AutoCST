@@ -133,6 +133,30 @@ print(result.center_rule_w, result.radiation_error, result.area_error_sr)
 
 [解析例子与反例](../tests/test_beam_sector.py)覆盖极点、跨越方位角接缝、非网格中心、互补球冠、介质阻抗和错误功率表头。
 
+## 两种指令的复场哪些部分相同
+
+对同一个端口、同一参考面施加已知入射波，改变负载状态后导出第二套复场。两次都需要同一频率、相位原点、极化基和采样网格。将每套峰值电场除以对应的复入射功率波，保留两个横向极化分量，再逐点取半和、半差。用两个指令平均辐射中的半差份额，描述这对指令能在多大程度上改变场。
+
+可先把馈口的峰值复电压、指向结构内部的峰值复电流、正实参考阻抗传入 `a, b = port_waves(v, i, z)`。该函数位于 `autocst.field_pair`。两项单位均为 √W。用 `abs(a)**2` 对照入射功率，入射非零时用 `b/a` 对照同一参考面的反射系数。把 `math.degrees(cmath.phase(a))` 作为该次入射相位。电流极性倒置会交换入射波、出射波。
+
+~~~python
+from autocst.field_pair import field_pair
+from autocst.farfield import read_ffs
+
+p, q = read_ffs("state-a.ffs"), read_ffs("state-b.ffs")
+record = field_pair(p, q, phase_first_deg=0., phase_second_deg=0.,
+                    theta_deg=30., phi_deg=0., half_angle_deg=15.)
+print(record.difference_share, record.closure_error)
+~~~
+
+示例假定两次端口入射相位均为零且外部为真空。介质改变时，两个工况要使用相同的 `epsilon_r` 和 `mu_r`。省略角度参数时积分整球。相位来自激励设置，文件中仅给出入射功率，无法据此判断相位。用事后拟合的相位转动一套数据会改变分解结果。
+
+- `first` 和 `second` 是选定角域内辐射功率与各自入射功率之比。用前一节介绍的立体角交叠面积计权。
+- `half_sum` 与 `half_difference` 是半和场、半差场按同样方法得到的功率比例。两者之和等于前两个比例的平均值。加上相干交叉项 `cross` 得到第一组，减去交叉项得到第二组。`closure_error` 保留这两次核算中的最大绝对误差。
+- `difference_share` 是半差功率除以半和与半差功率之和。当该角域中两组场都为零时返回 `None`。两场相同则为零，大小相等且处处反相则为一。后一种情况两次辐射强度完全相同，说明改变相位和改变功率分布是两件事。
+
+半和场里可能同时含有馈源辐射、共同散射与边缘场。半差场也会包含负载变化引起的馈源电流变化。要辨认具体物理来源，需另有相应的对照工程。两次积分吻合只检验分解过程，原生辐射功率和网格收敛仍要分别复核。[已知功率与异常输入测试](../tests/test_field_pair.py)涵盖相位、极化、功率、角域边缘和复场接缝。
+
 ## 检查范围
 
 已在本机多端口工程中读取各列，核对频率、功率与复电场重组，测试数据留在本地。单元测试覆盖文件异常、坐标变化、功率列混用、耦合负载、解析直通与相干相消。测试不代替网格、边界、器件和实物验证。几何、材料、偏置引线或端口位置变化时，要评估是否需要新的全波基场。
