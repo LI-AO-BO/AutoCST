@@ -67,13 +67,113 @@ def reason(sample, elapsed_s, *, timeout_s, ram_gib, disk_gib, commit_gib):
     return None
 
 
-def solve_new(de, project, binding, *, timeout_s, ram_gib=3., disk_gib=4., commit_gib=2.):
+def _result_paths(tree):
+    """Material fits can be present after meshing a never-solved project."""
+    paths = [str(p) for p in tree if str(p).startswith("1D Results\\")]
+    materials = [p for p in paths if p == r"1D Results\Materials"
+                 or p.startswith("1D Results\\Materials\\")]
+    return materials, set(paths).difference(materials)
+
+
+def _abort_bound(binding, finished):
+    """Open a second handle only for a limit. Never use the active tab as a target."""
+    from .research_backend import _load_cst
+
+    if not matches_process(binding):
+        raise RuntimeError("Cannot identify bound CST process for abort")
+    de = _load_cst()[1].DesignEnvironment.connect(binding["cst_pid"])
+    path = Path(binding["project_path"]).resolve(strict=True)
+    project = de.get_open_project(str(path))
+
+    def check():
+        if (not matches_process(binding) or not de.is_connected() or de.pid() != binding["cst_pid"]
+                or Path(project.filename()).resolve() != path):
+            raise RuntimeError("Cannot identify bound CST project for abort")
+
+    check()
+    m = project.model3d
+    requested = False
+    if not finished.is_set() and m.is_solver_running(timeout=15):
+        check()
+        if not finished.is_set():
+            requested = True
+            m.abort_solver(timeout=30)
+    return dict(requested=requested, still_running=bool(m.is_solver_running(timeout=15)))
+
+
+def _blocking(out, m, binding, owned, log, writer, start, limits, initial, invoke):
+    """Watch host resources without sharing the caller's native connection across threads."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    finished = Event()
+
+    def sample_row(sample, elapsed, status):
+        writer.writerow([_utc(), elapsed, sample["available_gib"], sample["commit_gib"],
+                         sample["disk_gib"], sample["cpu_pct"], status])
+        log.flush()
+
+    def watch():
+        while not finished.wait(1.):
+            sample = resources(out)
+            elapsed = time.monotonic()-start
+            # A pending native call alone does not establish that a solver is running.
+            sample_row(sample, elapsed, "")
+            stop = reason(sample, elapsed, **limits)
+            if stop:
+                _put(out/"limit.json", reason=stop, elapsed_s=elapsed, sample=sample)
+                _put(out/"limit_return.json", **_abort_bound(binding, finished))
+                return stop
+        return None
+
+    sample_row(initial, 0., False)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        monitor = pool.submit(watch)
+        try:
+            invoke()
+        finally:
+            finished.set()
+            stop = monitor.result()
+    _put(out/"start_returned.json", started=True, completed_native_wait=True)
+    owned()
+    elapsed = time.monotonic()-start
+    running = bool(m.is_solver_running(timeout=None))
+    sample = resources(out)
+    sample_row(sample, elapsed, running)
+    if stop:
+        raise RuntimeError("Solver resource guard: "+stop+". Inspect project before any new attempt.")
+    stop = reason(sample, elapsed, **limits)
+    if stop:
+        _put(out/"limit.json", reason=stop, elapsed_s=elapsed, sample=sample, after_call=True)
+        if running:
+            owned()
+            m.abort_solver(timeout=30)
+        _put(out/"limit_return.json", requested=running, still_running=bool(m.is_solver_running(timeout=15)))
+        raise RuntimeError("Solver resource guard: "+stop+" on return")
+    state = m.get_solver_run_info(timeout=None)
+    present = []
+    if not running and state.get("state") == "SUCCESS":
+        paths = _result_paths(m.get_tree_items())[1]
+        present = sorted(x for x in paths if x.count("\\")>=2 and not x.endswith("\\"))
+    if not present:
+        _put(out/"solver_incomplete.json", elapsed_s=elapsed, solver=state, running=running)
+        raise RuntimeError("No successful native completion. Inspect the saved state.")
+    receipt = dict(elapsed_s=elapsed, solver=state, seen_running=None, completed_native_wait=True,
+                   new_path_count=len(present), first_new_path=present[0])
+    _put(out/"solver_return.json", **receipt)
+    return receipt
+
+
+def solve_new(de, project, binding, *, timeout_s, ram_gib=3., disk_gib=4., commit_gib=2.,
+              method="start_solver"):
     """Start exactly once on a fresh, explicitly bound project. Never close an application.
 
     This is for a new prepared local project.cst only, outside queued ResearchService
     jobs. Its parent must be unique to this attempt. No remote/cluster solves. Polling
     can lag allocations or an unresponsive native API. It cannot guarantee a hard limit.
     """
+    if method not in ("start_solver", "run_solver", "FDSolver.Start"):
+        raise ValueError("Unknown solver method")
     limits = dict(timeout_s=timeout_s, ram_gib=ram_gib, disk_gib=disk_gib, commit_gib=commit_gib)
     path = Path(binding["project_path"]).resolve(strict=True)
     out = path.parent
@@ -87,17 +187,21 @@ def solve_new(de, project, binding, *, timeout_s, ram_gib=3., disk_gib=4., commi
             raise RuntimeError("Cannot identify the bound project and CST process")
 
     owned()
-    # CST can still report SUCCESS for another project in the same GUI. Verify
-    # a transition from no result curves to a populated 1D tree on this project.
-    if (Path(de.active_project().filename()).resolve() != path or m.is_solver_running(timeout=None)
-            or any(str(x).startswith("1D Results\\") for x in m.get_tree_items())):
+    if method == "FDSolver.Start" and m.get_active_solver_name() != "HF Frequency Domain":
+        raise RuntimeError("Expected the high frequency domain solver")
+    # A session can still report SUCCESS for a different project. A material
+    # fit or an empty category cannot establish a new result on this one.
+    if Path(de.active_project().filename()).resolve() != path or m.is_solver_running(timeout=None):
+        raise RuntimeError("Expected a new idle project without results")
+    materials, prior = _result_paths(m.get_tree_items())
+    if prior:
         raise RuntimeError("Expected a new idle project without results")
     sample = resources(out)
     stop = reason(sample, 0., **limits)
     if stop:
         raise RuntimeError("Initial resource limit reached: "+stop)
-    _put(out/"start_intent.json", binding=binding, limits=limits, initial=sample,
-         before=m.get_solver_run_info(timeout=None))
+    _put(out/"start_intent.json", binding=binding, limits=limits, initial=sample, material_paths=materials,
+         before=m.get_solver_run_info(timeout=None), native_call=method)
     start = time.monotonic()
     with (out/"resources.csv").open("x", newline="", encoding="ascii") as log:
         writer = csv.writer(log)
@@ -105,6 +209,21 @@ def solve_new(de, project, binding, *, timeout_s, ram_gib=3., disk_gib=4., commi
         owned()
         if m.is_solver_running(timeout=None):
             raise RuntimeError("Solver already running before start")
+        if method != "start_solver":
+            if method == "FDSolver.Start":
+                macro = ('Sub Main()\n    If FDSolver.Start <> 1 Then\n'
+                         '        Err.Raise 513, "AutoCST", "Frequency domain solve failed"\n'
+                         '    End If\nEnd Sub\n')
+                with (out/"solve.vba").open("xb") as stream:
+                    stream.write(macro.encode("ascii"))
+
+                def invoke():
+                    project.schematic.execute_vba_code(macro, timeout=None)
+            else:
+                def invoke():
+                    m.run_solver(timeout=None)
+
+            return _blocking(out, m, dict(binding), owned, log, writer, start, limits, sample, invoke)
         m.start_solver(timeout=None)
         _put(out/"start_returned.json", started=True)
         seen = False
@@ -118,9 +237,11 @@ def solve_new(de, project, binding, *, timeout_s, ram_gib=3., disk_gib=4., commi
             log.flush()
             if not running:
                 state = m.get_solver_run_info(timeout=None)
-                if (state.get("state") == "SUCCESS"
-                        and any(str(x).startswith("1D Results\\") for x in m.get_tree_items())):
-                    receipt = dict(elapsed_s=elapsed, solver=state, seen_running=seen)
+                paths = _result_paths(m.get_tree_items())[1] if state.get("state") == "SUCCESS" else set()
+                present = sorted(x for x in paths if x.count("\\")>=2 and not x.endswith("\\"))
+                if present:
+                    receipt = dict(elapsed_s=elapsed, solver=state, seen_running=seen,
+                                   new_path_count=len(present), first_new_path=present[0])
                     _put(out/"solver_return.json", **receipt)
                     return receipt
                 if seen or elapsed >= min(30., timeout_s) or state.get("state") in ("FAILED", "ABORTED", "ERROR"):
