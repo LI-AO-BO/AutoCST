@@ -37,6 +37,35 @@ minus = reterminate(s, z, y-h*dy[:, 0]).external_s
 np.testing.assert_allclose(d[:, :, 0], (plus-minus)/(2*h), rtol=1e-8)
 ~~~
 
+## 一次只换一个负载，变化较大时怎么办
+
+使用 `independent_shunt_steps(s, z, y, proposed_s)`。新导纳向量和原向量等长，单位为 S。一次调用以同一原始状态为起点，得到 L 个单独替换的预测。各替换都保留其他负载和互耦。若要同时改多个端口，用 `reterminate` 直接解新的联合状态。把多次单独变化相加，一般会出错。
+
+~~~python
+import numpy as np
+from autocst.shunt_steps import independent_shunt_steps
+from autocst.reterminate import reterminate
+
+s = np.array([[.2, .1j, .3], [.1j, .05, -.2j], [.3, -.2j, .1]])
+z = [50., 60., 75.]
+y = np.array([.02, .01j])
+new = np.array([.013j, .025])
+steps = independent_shunt_steps(s, z, y, new)
+for k in range(len(y)):
+    only = y.copy()
+    only[k] = new[k]
+    h = reterminate(s, z, only).external_s
+    np.testing.assert_allclose(steps.external_s+steps.delta_s[:, :, k], h)
+~~~
+
+`external_s` 为原始端接后的外部散射矩阵。`delta_s[i,j,k]` 是只换第 k 只负载时，入射端口 j 到观察端口 i 的复响应增量。功率差可用新旧响应的模平方相减，在有限变化下应保留增量本身的模平方。`voltage_ratio[k]` 是第 k 个端口电压的复乘数。它取决于当前其余端接。局部电压恰好为零时，公式仍能给出这个乘数，但不能用两个零电压的比值测得它。
+
+### 为什么能复用同一次求解
+
+记负载端的散射子矩阵为 B、反射系数对角矩阵为 G、映射矩阵为 X = (I−GB)⁻¹。第 k 个反射系数改变 d，原来向该负载的出射波为 b。只替换这一行后，返回裸结构的所有负载波变化为 `X[:,k] * d * b[k] / (1 - d*(B @ X)[k,k])`。左乘外部端口与负载端口之间的传输块，就得到外部复响应的变化。该式允许非互易线性网络。计算量主要来自原始矩阵分解和矩阵乘法，输出全部外部增量需要 E × E × L 个复数。
+
+`condition_bound` 是按行更新和无穷范数三角不等式计算的条件数上界。接近奇异或上界超出指定范围时，程序拒绝给出预测。可再用完整端接方程查明原因。输入仍需具备相同几何、参考面、频率、端口顺序和线性负载模型。可查[独立全解和联合替换反例](../tests/test_shunt_steps.py)。
+
 ## 如何复核
 
 结构流向负载的波为 b，返回结构的波为 a。令 G 为对角反射系数矩阵，其元素为 `(1−zY)/(1+zY)`。固定外部入射波，对端接关系求导，得到 `(I−G S_LL) da = dG b`。外部输出变化为 `S_EL da`。程序将这个方程从左侧求解，复用所有控制量的公共部分。这里的代数转置不需要假设物理互易。
