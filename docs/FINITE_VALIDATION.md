@@ -71,6 +71,31 @@ assert decision.realized_change_db == -0.5 and decision.regret_db == 0.5
 
 [变化量和二选一核对](../autocst/field_step.py) · [合成反例](../tests/test_field_step.py)
 
+## 五个目标都能照亮，怎样验证波束跟着指令移动
+
+先冻结每个目标使用的编码。固定馈源、频率、材料、功率分母和网格，在同一组工程中求解每套码。记录全局最强点的位置，并把每个目标方向的线性实现增益全部留下。这样既能看主峰是否依次移动，也能回答若始终保持同一个编码，平均会损失多少。两者有不同的判据。
+
+下面用三个目标和四套合成编码举例。前三套各照亮一个指定方向，最后一套固定为宽波束。代码中的网格标记只用于这个例子。实际项目中应填入独立读回的网格摘要。
+
+~~~python
+from autocst.beam_table import command_gains, peak_order
+
+beam = peak_order([-20, 0, 20], [(17, 180), (0, 0), (16, 0)],
+                  azimuth_deg=0, unique=[True, True, True])
+assert beam.ordered
+gain = command_gains([[9, 2, 1], [2, 9, 2], [1, 2, 9], [5, 5, 5]],
+                     assigned=[0, 1, 2], controls=[3], numerical=[True]*4,
+                     mesh_ids=["example-grid"]*4)
+assert gain.best_fixed == (3,)
+assert round(gain.over_fixed_db, 2) == 2.55
+~~~
+
+- `peak_order` 以板前方为 +z。按指令角从负到正的顺序传入实算主峰的极角和方位角，角度都以度为单位。把主峰投影到指定竖直面，检查每次最强点是否唯一、位于板前且投影角严格递增。另报整球角度偏差、相邻峰三维角距和最近的目标列。峰值并列时该次仍要记录。峰位依次移动不能单独证明能分辨相邻波束。
+- `command_gains` 的每一行对应一套码，每列对应一次单独照射的目标。填入非负线性值。若输入为 dBi，先用 `10 ** (gain_dbi / 10)` 转换。预定策略为每一列指定一行。固定参照在所有行中找一行全程保持，也可另给一组简单对照。如允许每一列事后独立选最强的一行，可得到同一张表内的上限。列间等权，先平均线性值，再计算 dB 比值。
+- 所有行列编号从 0 开始。保留并列项，`tie` 是线性增益的绝对容差。任一行没有满足原定数值要求或实际网格不同，`checked` 就为假。完整的误差数据仍可用于复查。零增益参与取对数时对应的 dB 比值为 `None`。另行检查适用的方向误差、竞争峰、开放边界和网格敏感性，并在系统层计入切换和读出代价。
+
+[指令表核算](../autocst/beam_table.py) · [峰位乱序与固定码反例](../tests/test_beam_table.py)
+
 建议把可复用的程序、接口说明与合成测试公开维护。项目几何、工程文件、运行数据、设备信息和访问凭据按各自的授权范围保存。
 
 [镜像检查](../autocst/mirror_check.py) · [解析源和端子测试](../tests/test_mirror_check.py) · [实验记录与恢复](RESEARCH_WORKFLOW.md)
