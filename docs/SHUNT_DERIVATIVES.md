@@ -169,3 +169,38 @@ print(fit.condition, np.linalg.norm(fit.residual_a))
 - 这是使用集中观测的线性系统估计。先封存预测，再与加载全部目标支路的独立仿真核对，并保留固定状态和只看开关码的对照。要评价波束，还要检查预测与实算各自的绝对功率、整球方向图和主峰。
 
 [拟合程序](../autocst/shunt_mix.py) · [耦合网络算例、残差及失败输入](../tests/test_shunt_mix.py)
+
+## 先逐个换负载再预测联合变化
+
+想知道同时改变几条支路会怎样，可以先在当前工作点逐条测量。选择 p 个位置，每个位置指定一个新导纳。需要原始状态和 p 次单独变化的解。其余支路保持原导纳，但电压仍会受互耦影响。下面的例子只改两个位置，中间的负载保持不变。
+
+~~~python
+import numpy as np
+from autocst.single_switch import single_change_plan, predict_switches
+
+initial = np.array([.1j, .2j, .3j])
+alternate = np.array([.6j, .2j, .7j])
+plan = single_change_plan(initial, alternate)
+
+# Replace this passive linear fixture with the native voltage and field readbacks.
+network = np.array([[2., -.6, .2j], [-.6, 2., -.4], [.2j, -.4, 1.]])
+def solve(y):
+    return np.linalg.solve(network + np.diag(y), [1., 0., .5j])
+
+volts = np.array([solve(y) for y in plan])
+fields = np.array([[.2j+v[0], 1.-v[1]] for v in volts])
+result = predict_switches(plan, volts, alternate)
+prediction = result.coupled.combine(fields)
+comparison = result.independent(fields)
+
+# In a prospective study seal both answers before running the joint load state.
+truth = solve(alternate)
+assert np.allclose(prediction, [.2j+truth[0], 1.-truth[1]])
+print(result.sites, prediction, comparison, result.coupled.condition)
+~~~
+
+- 第一行记录原状态。后面每行只换一个位置，每个位置最多一次。表格列和返回的 `sites` 按同一物理顺序，从 0 开始编号。指定目标可以是其中任意子集。程序对声明的导纳做精确匹配，使用前需独立核对实际读回、单位、端子方向、激励相位、结构和网格。
+- 若目标只改 k 个位置，把电流差拟合限制在这 k 列及对应的 k+1 行。其余列的目标导纳在这几行里都相同，电流差自动为零。归一化后仅剩 k 个复系数。方程满秩时可在同一组线性方程内解出它们，再用这些系数合成全部端子的电压与指定的复场。只需返回原解时不做拟合。位置未标定、校准行混有多处变动、导纳不符或方程缺秩都会报错。
+- `independent` 直接相加每次独立换码造成的增量，用作简单对照。两种方法都保留固定直达项。用同一套参数独立检查联合换码结果，比较目标相对原状态的改善量与误选代价，并单列各次求解的能量和收敛情况。改变几何或网格后要重新检查标定。对全部子集穷举仍要评价 2 的 p 次方个目标，逐支路标定也有实际开销。
+
+[单支路标定程序](../autocst/single_switch.py) · [子集、乱序、互耦与失败输入测试](../tests/test_single_switch.py)
