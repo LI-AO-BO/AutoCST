@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>整球实现增益对照 · AutoCST</title>
+<style>
+*{box-sizing:border-box}body{background:#eff4f5;color:#133740;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;margin:0}
+main{max-width:1080px;padding:clamp(12px,3.5vw,42px);margin:auto;background:white}
+h1{font-size:clamp(23px,3vw,34px);margin:0}h2{font-size:17px;margin:0 0 .3em}
+p{margin:6px 0 16px}small,.note,summary{font-size:14px;color:#385962}summary{cursor:pointer}
+nav,.reads{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+button,select{font:inherit;padding:4px 9px;background:white;color:#115455;border:1px solid #8aafae;border-radius:5px;cursor:pointer}
+button:hover{background:#e5f5f1}button:disabled{opacity:.45;cursor:default}
+.plots,.axes{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+article{min-width:0;border:1px solid #d4e2e5;border-radius:8px;padding:10px 13px;background:#f9fcfc}
+canvas{display:block;max-width:470px;width:100%;height:auto;margin:auto;cursor:crosshair}
+.values{font-size:14px;line-height:1.85;white-space:pre-line}
+.slots{max-width:580px;margin:12px auto;display:grid;grid-template-columns:repeat(5,1fr);font-size:13px;text-align:center}
+#scale{background:linear-gradient(90deg,#202844,#2c4671,#286886,#168b8b,#50b584,#b8d763,#ffe68b);height:12px;grid-column:1/-1;margin:0 10% 2px;border-radius:4px}
+.reads{justify-content:space-around;background:#daefed;padding:9px;border-radius:4px;font-variant-numeric:tabular-nums}
+.reads span{white-space:nowrap}input{width:100%;accent-color:#006d69}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
+@media(max-width:660px){.plots,.axes{grid-template-columns:1fr}.axes{gap:0}body{font-size:15px}article{padding:8px}}
+</style></head>
+<body><main>
+<small>AutoCST　/　两组原生整球采样</small>
+<h1>同一方向，哪组的增益更高？</h1>
+<p class="note" id="setup"></p>
+<nav aria-label="观察方向"><label>查看 <select id="face"><option value="0">前半球 +z</option><option value="1">后半球 −z</option></select></label>
+<button id="aim">指定方向</button>
+<button id="peakA">A 主峰</button><button id="peakB">B 主峰</button>
+<button id="otherA">A 竞争峰</button><button id="otherB">B 竞争峰</button></nav>
+<p class="note">比较实现增益，单位 dBi。十字表示指定方向，白圈标出整球最高采样点。并列时只标一处。点击图面，紫色菱形会移到最近的角度采样。</p>
+<div class="plots">
+<article><h2 id="tagA"></h2><canvas id="a" width="720" height="720" aria-label="A 组方向图，可用下方滑块选点"></canvas><div id="infoA" class="values"></div></article>
+<article><h2 id="tagB"></h2><canvas id="b" width="720" height="720" aria-label="B 组方向图，可用下方滑块选点"></canvas><div id="infoB" class="values"></div></article>
+</div>
+<div class="slots" id="legend"><div id="scale"></div></div>
+<div class="reads" id="readout" aria-live="polite"></div>
+<div class="axes">
+<label>极角 θ　<output id="polar"></output><input id="t" type="range" min="0" step="1"></label>
+<label>方位角 φ　<output id="azimuth"></output><input id="p" type="range" min="0" step="1"></label>
+</div>
+<p class="note">两幅图共用色尺，颜色在两端截断。前后半球始终以 +x 向右、+y 向上，圆心分别对应 θ = 0° 和 180°。半径与偏离圆心的角度成正比，虚线圈为 30° 和 60°。方位角从 +x 朝 +y 量起。图面面积不表示立体角。</p>
+<details><summary>查看功率、角度网格和来源摘要</summary><p class="note">总场包含两路横向极化。每组使用各自文件头的入射功率，按均匀无损外部介质中的峰值电场计算。增益色图和选点保留 0.01 dB，主峰等指标在舍入前计算。核对极点的重复方向后，采用其中的最大总增益。整球功率偏差按原始角度网格做梯形积分，与文件头的辐射功率比较。还需独立核对激励、网格和收敛。</p><pre id="meta"></pre></details>
+<noscript>离线交互图需要浏览器支持 JavaScript。</noscript>
+<script type="application/json" id="payload">@@SAMPLES@@</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("payload").textContent);
+const {theta,phi,patterns,limits}=data, count=theta.length, size=720, center=360, radius=298;
+const offset=(i,j)=>i*count+j, deg=Math.PI/180, cache=[];
+const gain=patterns.map(s=>{
+  const raw=Uint8Array.from(atob(s.centidbi),c=>c.charCodeAt(0));
+  const view=new DataView(raw.buffer);
+  if(raw.length!==2*phi.length*count)throw Error("采样数不符");
+  return Int16Array.from({length:raw.length/2},(_,j)=>view.getInt16(2*j,true));
+});
+const fmt=(n,d=2)=>Number.isFinite(n)?n.toFixed(d).replace("-","−"):"—";
+const db=n=>n===data.null?"−∞":fmt(n/100);
+const palettes=[[32,40,68],[44,70,113],[40,104,134],[22,139,139],[80,181,132],[184,215,99],[255,230,139]];
+const wrap=p=>((p%360)+360)%360;
+function closest(array,value){
+  let a=0,b=array.length-1;
+  while(a<b){const m=(a+b)>>1;if(array[m]>=value)b=m;else a=m+1}
+  return a>0&&value-array[a-1]<=array[a]-value?a-1:a
+}
+function azIndex(p){
+  const v=wrap(p),q=closest(phi,v);
+  return 360-v<Math.abs(phi[q]-v)?0:q
+}
+function project(t,p){
+  const length=radius*(back?180-t:t)/90;
+  return [center+length*Math.cos(p*deg),center-length*Math.sin(p*deg)]
+}
+function color(v){
+  const u=6*Math.min(1,Math.max(0,(v/100-limits[0])/(limits[1]-limits[0])));
+  const j=Math.min(Math.floor(u),5);
+  return palettes[j].map((x,k)=>Math.round(x+(u-j)*(palettes[j+1][k]-x)))
+}
+let ti=0,pi=0,back=false;
+function render(){
+  const keys=new Int32Array(size*size).fill(-1);
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const r=Math.hypot(x-center,center-y);
+    if(r>radius)continue;
+    const t=90*r/radius;
+    const p=azIndex(Math.atan2(center-y,x-center)/deg);
+    keys[y*size+x]=offset(p,closest(theta,back?180-t:t))
+  }
+  for(let j=0;j<2;j++){
+    const c=document.createElement("canvas");c.width=c.height=size;
+    const layer=c.getContext("2d"),pixels=layer.createImageData(size,size);
+    const colours=new Map();
+    for(let i=0;i<keys.length;i++){
+      if(keys[i]<0)continue;
+      const v=gain[j][keys[i]];
+      if(!colours.has(v))colours.set(v,[...color(v),255]);
+      pixels.data.set(colours.get(v),4*i)
+    }
+    layer.putImageData(pixels,0,0);
+    layer.strokeStyle="rgba(255,255,255,0.72)";layer.lineWidth=1.5;layer.setLineDash([7,8]);
+    for(const l of [1,2]){
+      layer.beginPath();layer.arc(center,center,radius*l/3,0,Math.PI*2);layer.stroke()
+    }
+    layer.beginPath();layer.moveTo(center-radius,center);layer.lineTo(center+radius,center);
+    layer.moveTo(center,center-radius);layer.lineTo(center,center+radius);layer.stroke();
+    layer.setLineDash([]);layer.strokeStyle="#325563";layer.fillStyle="#173d47";
+    layer.beginPath();layer.arc(center,center,radius,0,Math.PI*2);layer.stroke();
+    layer.font="bold 25px system-ui";layer.textAlign="center";layer.textBaseline="middle";
+    for(const [w,x,y] of [["+x",1,0],["−x",-1,0],["+y",0,-1],["−y",0,1]])
+      layer.fillText(w,center+x*(radius+31),center+y*(radius+31));
+    layer.fillText(back?"−z":"+z",center+radius*.84,center-radius*.93);
+    cache[j]=c
+  }
+}
+function mark(){
+  const t=theta[ti],p=phi[pi],v=gain.map(r=>r[offset(pi,ti)]);
+  $("face").value=back?"1":"0";$("t").value=ti;$("p").value=pi;
+  $("polar").textContent=t+"°";$("azimuth").textContent=p+"°";
+  patterns.forEach(({directions:d},j)=>{
+    const ctx=$(j?"b":"a").getContext("2d");
+    ctx.clearRect(0,0,size,size);ctx.drawImage(cache[j],0,0);
+    function marker(t,p,kind){
+      if(t!==90&&(t>90)!==back)return;
+      const [x,y]=project(t,p);ctx.beginPath();
+      if(kind===0)ctx.arc(x,y,15,0,Math.PI*2);
+      if(kind===1){
+        ctx.moveTo(x-22,y);ctx.lineTo(x+22,y);ctx.moveTo(x,y-22);ctx.lineTo(x,y+22)
+      }
+      if(kind===2){
+        ctx.moveTo(x-10,y);ctx.lineTo(x,y-10);ctx.lineTo(x+10,y);ctx.lineTo(x,y+10);ctx.closePath()
+      }
+      ctx.lineWidth=7;ctx.strokeStyle=kind===2?"white":"#0f1224";ctx.stroke();
+      ctx.lineWidth=3.5;ctx.strokeStyle=kind===2?"#981679":"white";ctx.stroke()
+    }
+    marker(d.main.theta_deg,d.main.phi_deg,0);
+    if(d.targets.length)marker(d.targets[0].theta_deg,d.targets[0].phi_deg,1);
+    marker(t,p,2);
+    const outside=d.main.theta_deg!==90&&(d.main.theta_deg>90)!==back;
+    const k=j?"B":"A";
+    $("tag"+k).textContent=k+"　"+db(v[j])+" dBi"+(outside?"　主峰在另一面":"")
+  });
+  const parts=["θ "+t+"°　φ "+p+"°","A "+db(v[0])+" dBi","B "+db(v[1])+" dBi"];
+  if(!v.includes(data.null))parts.push("A − B　"+fmt((v[0]-v[1])/100)+" dB");
+  $("readout").replaceChildren(...parts.map(word=>{
+    const el=document.createElement("span");el.textContent=word;return el
+  }))
+}
+function select(t,p,face=back){
+  ti=closest(theta,t);pi=azIndex(p);
+  const next=theta[ti]===90?face:theta[ti]>90;
+  if(!cache.length||back!==next){back=next;render()}
+  mark()
+}
+function move(r){select(r.theta_deg,r.phi_deg)}
+$("t").max=count-1;$("p").max=phi.length-1;
+$("t").oninput=()=>select(theta[+$("t").value],phi[pi]);
+$("p").oninput=()=>select(theta[ti],phi[+$("p").value]);
+$("face").onchange=()=>select(180-theta[ti],phi[pi],$("face").value==="1");
+const position=q=>q.theta_deg+"° / "+(q.theta_deg%180?q.phi_deg+"°":"—");
+const head=patterns[0].directions,goal=head.targets[0];
+$("setup").textContent=fmt(head.frequency_hz/1e9,6)+" GHz　·　"+phi.length+" 个方位角 × "+theta.length+
+  " 个极角　·　竞争峰与主峰的夹角须大于 "+head.exclusion_deg+"°";
+$("aim").disabled=!goal;$("aim").onclick=()=>move(goal);
+for(let j=0;j<=4;j++){
+  const label=document.createElement("span");
+  label.textContent=(j===0?"≤":j===4?"≥":"")+Number((limits[0]+j*(limits[1]-limits[0])/4).toFixed(3));
+  $("legend").append(label)
+}
+const meta={epsilon_r:data.epsilon_r,mu_r:data.mu_r,theta_deg:theta,phi_deg:phi};
+patterns.forEach(({directions:d,audit},j)=>{
+  const k=j?"B":"A";meta[k]={audit,directions:d};
+  const main=d.main,target=d.targets[0],other=d.competitor;
+  $("peak"+k).onclick=()=>move(main);
+  $("other"+k).disabled=!other;$("other"+k).onclick=()=>move(other);
+  const items=["主峰 θ / φ　"+position(main)+"　"+fmt(main.gain_dbi)+" dBi"+
+        (d.unique_sample_maximum?"":"（并列 "+d.maximum_sample_count+" 点）")];
+  if(target)items.push("目标　"+position(target)+"　"+(target.gain===0?"−∞":fmt(target.gain_dbi))+
+      " dBi　偏离主峰 "+fmt(target.offset_from_peak_deg,1)+"°");
+  items.push(other?"竞争峰　"+position(other)+"　低于主峰 "+fmt(d.margin_db)+" dB":"排除角外未找到其他局部峰");
+  items.push("整球积分偏差　"+fmt(audit.relative_integral_error*100,3)+"%");
+  $("info"+k).textContent=items.join("\n");
+  const c=$(j?"b":"a");
+  c.onclick=e=>{
+    const r=c.getBoundingClientRect();
+    const x=(e.clientX-r.left)*size/r.width-center,y=center-(e.clientY-r.top)*size/r.height;
+    const t=90*Math.hypot(x,y)/radius;
+    if(t<=90)select(back?180-t:t,Math.atan2(y,x)/deg)
+  }
+});
+$("meta").textContent=JSON.stringify(meta,null,2);
+move(goal||head.main);
+</script>
+</main></body></html>
