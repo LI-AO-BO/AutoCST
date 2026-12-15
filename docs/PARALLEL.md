@@ -116,3 +116,22 @@ with de.quiet_mode_enabled():
 ~~~
 
 示例在一次调用内使用 CST 自带的消息处理模式，然后恢复原状态。调用方需要先确认工程允许采用默认应答，并把相关消息保存下来。窗口显示、前端许可和求解许可仍由 CST 管理。若需要人工响应，应由操作员处理。
+
+### 先测 Python 本身的提交量
+
+如果建模脚本只做小矩阵计算，额外的数值库线程有时会预留较多内存。可在求解器空闲时用当前 Python 环境运行一次 [调度脚本内存对照](../integration/controller_memory.py)。
+
+~~~powershell
+.\.venv\Scripts\python.exe -B integration\controller_memory.py
+~~~
+
+两次测量依次在新进程中进行，不连接 CST。第一次继承当前设置，第二次仅对子进程设置 `OPENBLAS_NUM_THREADS=1`。分别在导入 NumPy 前、导入后和解一次 64 阶单位矩阵后，读取进程线程数、驻留字节和可用的私有字节计数。Windows 上的 `private_delta_mib` 是两次计算后私有字节的差额，按 MiB 显示，正值表示第二种设置预留较少。缺少计数时结果为 `null`。这项测量只涵盖 Python 和一个简单算例。它不测整机提交峰值，线程数也包括 Python 进程的其他线程。
+
+若差额明显，在导入 NumPy 及相关库之前，只给相应的 Python 进程设置变量。可以把下面两行放在专用调度脚本的开头。
+
+~~~python
+import os
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+~~~
+
+这条提示对已启动并独立连接的 CST 前端没有影响。由该脚本新建的子进程可能继承变量。其他线性代数后端可能忽略它。保留 CST 自身的求解器核数设置，复查实际耗时、物理内存、剩余提交量和结果。若大矩阵运算本身是瓶颈，要另测限制线程造成的时间代价。
