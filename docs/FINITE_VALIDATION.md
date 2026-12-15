@@ -125,6 +125,29 @@ assert finished.checked and finished.warnings[0].residual == 1.2e-3
 
 [方程日志核对](../autocst/fd_convergence.py) · [停滞后收敛、未达限值和不完整日志测试](../tests/test_fd_convergence.py)
 
+## 相反指令可以只算一边吗
+
+在决定省掉一侧之前，先把两条指令各做一次全域求解。核实导体、馈源、负载、控制位、外边界、材料和极化确实构成镜像。再确定每个实测端子的对应位置和电压方向。实际结构不对称时，差异可能来自结构本身。这个检查与一套控制码自身的对称性检查回答不同的问题。
+
+下面假设两次求解的馈源都沿 x，镜面为 x = 0。把第二次结果反映到第一次的坐标系时，源箭头反号，沿 x 的电压箭头也反号。两次反号相消。方位极化的基矢仍需随镜像反号。程序保留两种极化和复相位，按输入的入射相位和各自文件中的入射功率归一，不拟合全局相位。
+
+~~~python
+from autocst.mirror_pair import compare_reflected_pair
+
+# 合成的三端子对应关系。实际索引由两次导出的端子坐标建立。
+check = compare_reflected_pair(
+    field_left, field_right, volts_left, volts_right,
+    partner=[2, 1, 0], orientation=[-1, -1, -1],
+    normal="x", source_sign=-1,
+    phase_first_deg=phase_left, phase_second_deg=phase_right,
+)
+print(check.voltage_residual, check.field_residual)
+~~~
+
+每个指标取两次对应读数之差的一半的范数，除以两次范数的均方根。远场采用整球立体角加权，电压采用向量二范数。零表示对应读数重合，一表示等幅反相。两者都是幅度比。它们不表示功率损失或校准精度。另报目标方向增益、三维峰位、最强竞争峰和功率复核结果。如果镜像前后的决策不同，应保留两侧的全域验证。即使完全重合，也可能两侧共有同一种建模误差。
+
+[两次求解的镜像核对](../autocst/mirror_pair.py) · [解析偶极子与端子重排测试](../tests/test_mirror_pair.py)
+
 建议把可复用的程序、接口说明与合成测试公开维护。项目几何、工程文件、运行数据、设备信息和访问凭据按各自的授权范围保存。
 
 [镜像检查](../autocst/mirror_check.py) · [解析源和端子测试](../tests/test_mirror_check.py) · [实验记录与恢复](RESEARCH_WORKFLOW.md)
