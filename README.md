@@ -22,6 +22,8 @@ v0.3 增加结构化线性 lumped element：R/L/C 串并联、明确单位与连
 
 一个端口切换负载时，可[计算两种状态的复波差和导数](docs/MODULATION.md)，并单独查看反复散射造成的影响。
 
+需要同一端口的多个支路电流时，可以[在 CST Design Studio 上复查单频电路](docs/DESIGN_STUDIO.md)，同时检查复数端口响应和三个电流探针。
+
 ```text
 ChatGPT/Codex ── MCP ──┐
 MATLAB ── Python CLI ──┼─ 实验目标/边界 → 准备输入 → 审查 → 幂等提交
