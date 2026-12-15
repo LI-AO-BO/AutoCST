@@ -39,6 +39,8 @@ np.testing.assert_allclose(d[:, :, 0], (plus-minus)/(2*h), rtol=1e-8)
 
 ## 一次只换一个负载，变化较大时怎么办
 
+若任务是让单个可变负载同时达到反射功率与相位下限，可先做[无源两态检查](PASSIVE_PAIR.md)。这一项只需器件端口的复导纳。
+
 使用 `independent_shunt_steps(s, z, y, proposed_s)`。新导纳向量和原向量等长，单位为 S。一次调用以同一原始状态为起点，得到 L 个单独替换的预测。各替换都保留其他负载和互耦。若要同时改多个端口，用 `reterminate` 直接解新的联合状态。把多次单独变化相加，一般会出错。
 
 ~~~python
