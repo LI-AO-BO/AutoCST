@@ -43,6 +43,34 @@ def check_sphere(pattern):
 
 先用[单独切换各负载得到的标定](SHUNT_DERIVATIVES.md#先逐个换负载再预测联合变化)预测联合动作，保留保持原状和独立增量相加的对照。根据[馈口波和相干场](FARFIELD.md#两种指令的复场哪些部分相同)核对同相位参考。与未知联合状态的独立结果比较复电压、复远场、馈口反射、目标增益和实际选择。两次完整观测还能做[事后互易核对](SHUNT_DERIVATIVES.md#同时换多个负载后怎样独立核对两次求解)。实际执行与闭环学习另需真实读出、控制写入和下一次测量。
 
+### 预测很准时，怎样检查换网格后是否还会选同一个动作
+
+若总场中大部分在换码前后不变，总场误差很小，变化部分仍可能反向。先用基准网格的两个状态验证估计，再用另一档网格直接复算这两个物理状态。每档各用自己的初始状态作参照，保留相同的端口、功率、坐标、相位原点和目标。比较时不做相位拟合。若基准或复算没有通过原有数值检查，保留原始误差并标为诊断。
+
+下面的合成例子里，每行是一个方向，两列是两个复电场分量。预测和复算在大背景上产生同样大小、相反相位的增量。三行使用示意权重。
+
+~~~python
+import numpy as np
+from autocst.field_step import field_step, gain_choice
+
+base = np.full((3, 2), 100.0, dtype=complex)
+check = field_step(base, base + 1j, base, base - 1j, weights=[1, 2, 1])
+assert check.final_relative_error < 0.021
+assert abs(check.change_relative_error - 2.0) < 1.e-12
+assert abs(check.in_phase_cosine + 1.0) < 1.e-12
+
+# Independent target readings in dBi. Baselines differ across the two grids.
+decision = gain_choice(-4.0, -2.0, 5.0, 4.5)
+assert decision.take_step and not decision.checked_take_step
+assert decision.realized_change_db == -0.5 and decision.regret_db == 0.5
+~~~
+
+- `field_step` 用复增量之差的加权范数除以复算增量的加权范数。另报增量范数比和两者的实内积余弦。余弦为 −1 表示反向，为 0 则可能是相差四分之一周期。分母为零的指标返回 `None`。终态误差另外以复算终态为参照。
+- 读取完整球面时，核对两种极化的分量方向和相位。展平为每个角点一行，对每行使用对应的立体角。方位角 0° 与 360° 只保留一列。原生激励若有不同，先在同一参考面[还原入射复波](FARFIELD.md#两种指令的复场哪些部分相同)，再统一归一化。若端子读数已经位于同一坐标和电压方向，也可以每个端子一行，用相等权重核对复电压变化。
+- `gain_choice` 比较同一方向上以 dBi 表示的实现增益。前两个数为原状态和候选预测，后两个数为复算的原状态和候选读数。只有预测改善严格超过 `tie_db` 才切换。实际改善和相对两种动作中更好者的损失均取复算值，单位为 dB。选对这个单点仍需检查主波束、竞争峰和代价。两档网格之间的偏差无法单独确定硬件误差。
+
+[变化量和二选一核对](../autocst/field_step.py) · [合成反例](../tests/test_field_step.py)
+
 建议把可复用的程序、接口说明与合成测试公开维护。项目几何、工程文件、运行数据、设备信息和访问凭据按各自的授权范围保存。
 
 [镜像检查](../autocst/mirror_check.py) · [解析源和端子测试](../tests/test_mirror_check.py) · [实验记录与恢复](RESEARCH_WORKFLOW.md)
