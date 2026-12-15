@@ -1,3 +1,4 @@
 pypdf>=5,<7
 numpy>=1.26,<3
+psutil>=5.9,<8
 -r requirements-mcp.txt
