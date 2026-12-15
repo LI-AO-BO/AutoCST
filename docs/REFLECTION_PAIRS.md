@@ -26,3 +26,22 @@ $folder = ".autocst/native_sweeps/<扫描编号>"
 每个点只求解一次。对于 $N$ 个有效电容，后处理组合数为 $N(N-1)/2$。输出包含每一对在每个频点的记录，时间和空间代价随组合数和频点数的乘积增长，另有排序代价。
 
 这里衡量单元在给定照射下的可切换反射分量。它不能直接给出阵列方向图、扫描角、实现增益或效率。应保留原来的对照状态，在另一套网格、器件偏差和有限馈电结构中检验。离散采样也不保证采样点之间都满足要求。
+
+## 怎样减少中间电容值的试算
+
+若固定线性结构及所有其他端接，在同一位置只改变一个并联电容，固定频率下消去负载端口会得到电容的一次分式。可以用至少四个状态的复数据拟合这个关系。以下代码的输入 `observed` 每行对应一个电容，每列对应一个固定频点。所有行必须使用相同极化、参考面、功率归一化和频率轴。
+
+~~~python
+from autocst.shunt_fit import fit_shunt
+from autocst.reflection_pairs import compare_states
+
+fit = fit_shunt(capacitance_pf, observed)
+print(fit.leave_one_out_error.max(), fit.min_denominator.min(), fit.condition.max())
+predicted = fit.predict(trial_pf)
+ranking = compare_states(dict(zip(trial_pf, predicted, strict=True)),
+                         min_co_power=power_floor, center_index=center_index)
+~~~
+
+程序把实电容区间缩放到 −1 至 +1，以复数代数最小二乘拟合每列的三个系数。逐个留出一个已算状态再重建，输出与实算值的复差模。对于两个端点，留出时会从其余点向外预测。还要检查每列的条件数以及整个区间内分母模的最小值。面对秩不足、区间内的极点、超出标定范围的请求或非有限数据，程序停止。
+
+拟合没有强制无源性。应记录表观反射功率超过 1 的偏差，并在查看结果前设定可接受的误差上限。所有中间点均为模型预测。这个接口不插值频率，不能替代多个负载同时变化的完整网络。筛选到的新状态仍应交给独立的原生仿真确认。
