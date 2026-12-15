@@ -20,6 +20,8 @@ v0.3 增加结构化线性 lumped element：R/L/C 串并联、明确单位与连
 
 给定每个负载的导纳变化范围，还可以[估计电压和传输的变化上限](docs/LOAD_ENVELOPE.md)，先判断固定结构是否有足够的调节余量。
 
+一个端口切换负载时，可[计算两种状态的复波差和导数](docs/MODULATION.md)，并单独查看反复散射造成的影响。
+
 ```text
 ChatGPT/Codex ── MCP ──┐
 MATLAB ── Python CLI ──┼─ 实验目标/边界 → 准备输入 → 审查 → 幂等提交
