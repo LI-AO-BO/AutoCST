@@ -1,0 +1,45 @@
+# 从端口基场预测换负载后的远场
+
+更新时间：2026-12-15
+
+同一个线性电磁结构可以先逐端口激励，把每个激励产生的复电场保存下来。改变负载会改变返回结构的波。将各端口电场乘上各自的复波幅再相加，就能预测新的总电场。这样可以先检查候选负载，再挑选预先登记的状态做独立加载复核。
+
+## 读取已完成的工程
+
+这条路径适用 CST Studio Suite 2025 的本机频域求解、单频远场监视器和单模端口。需要保存完整的端口列、激励记录、原生结果库和功率曲线。使用[专用实例](PARALLEL.md)的进程号和创建时间。下面给出一个两端口例子。把变量换成本地记录，监视器名称按工程填写。
+
+```powershell
+.\.venv\Scripts\python.exe -m integration.view_link $RunId --root $StoreRoot --pid $CstPid --creation-time $CreationFileTime --ports 2 --sources 1 2 --frequency-ghz $FrequencyGHz --monitor Pattern --step 3 --geometry
+```
+
+- `--sources` 填实际激励的全部列。只导出其中一列时再加 `--columns 1`。先核对求解日志、全网格、原生散射参数和功率曲线，互易补出的列不能代替独立激励。
+- 需要空闲且未打开工程的专用窗口。程序复制已关闭的工程及其同名结果目录，在副本中读取 `Farfields\Pattern [1]` 等精确树节点。默认关闭该副本。加 `--keep-open` 可留在界面查看。程序不启动求解，不会关闭 CST 窗口。
+- 结果放在本地 `.autocst/link/<review_id>/`。先看 `review.json`，它记录来源、网格和每份文件的散列值。中断时只把 `partial.json` 当作排错线索。工程文件散列不能覆盖同名目录内的全部数据库。
+- 每份 `port-*.ffs` 含方位角、极角及两路复电场。解析器只接受全局坐标、单频 3.0 格式、含 0° 和 360° 接缝的整球。当前按真空中 1 m 处的峰值电场求辐射强度，单位 W/sr。球面积分与 CST 的辐射功率、输入曲线与文件头功率分别核对。没有自动通用的积分误差门限，需要报告角步长并按问题复查收敛。
+
+## 离线复算
+
+以下例子假定已有按端口号排列的完整复散射矩阵 `S`、正实参考阻抗 `z_ref`、末尾若干端口上的无源并联导纳 `Y`，以及全部独立激励导出的文件。单位依次为无量纲、Ω 和 S。首个外部端口入射，其他外部端口匹配。验证工程的端接、输入功率和参考面应匹配。
+
+```python
+import numpy as np
+from autocst.farfield import read_ffs
+from autocst.reterminate import reterminate, combine_fields, field_error
+
+basis = [read_ffs(folder / f"port-{i+1}.ffs") for i in range(len(S))]
+observed = read_ffs(validation_folder / "port-1.ffs")
+basis[0].require_same_grid(observed)
+loaded = reterminate(S, z_ref, Y)
+incident = loaded.incident[:, 0] * np.sqrt(observed.incident_w)
+predicted = combine_fields(basis, incident)
+print(loaded.condition, loaded.residual, loaded.external_s)
+print(observed.audit(), field_error(predicted, observed))
+```
+
+采用实参考阻抗的功率波，入射波幅单位为 √W。设负载端口反射系数为 Γ，在负载侧解 `b = S_LE a_E + S_LL Γ b`。这里 b 由结构流向负载，Γb 流回结构。保留负载间的耦合和外部端口间的原有通路。端口电压按有效值返回。复场叠加会逐列除以各自入射功率的平方根，保留相位。不能直接相加以 dB 表示的增益。
+
+`field_error` 计算两种极化合在一起的整球相对误差，按立体角积分。总场很强时，还应单列控制引起的场差。报告的峰值只有原生采样网格的分辨率。相同网格与相同坐标原点也不能保证电源相位约定相同，应用独立加载工程复核。馈源、接收天线和结构一起贡献总场。若要单看重新辐射部分，需另设同相位、同坐标的参考场并说明减法含义。
+
+## 检查范围
+
+已在本机多端口工程中读取各列，核对频率、功率与复电场重组，测试数据留在本地。单元测试覆盖文件异常、坐标变化、功率列混用、耦合负载、解析直通与相干相消。测试不代替网格、边界、器件和实物验证。几何、材料、偏置引线或端口位置变化时，要评估是否需要新的全波基场。
