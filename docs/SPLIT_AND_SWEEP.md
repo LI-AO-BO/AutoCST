@@ -53,6 +53,20 @@ $session = .\Start-CstSession.ps1 -New -Visible | Out-String | ConvertFrom-Json
 
 2026-12-14 的两点实测调用耗时 86.80 秒。0.20 和 0.30 pF 分别对应原生编号 1 和 2。首点与同设置独立求解的中心复反射差为 1.12 × 10⁻⁸。末次 ΔS 分别为 0.00692 和 0.11145。第二点虽然满足电容端口关系，仍未通过内部网格阈值。结果来自一次工具探针，示例配置只用于演示输入格式。
 
+## 把两条参数扫描曲线留在 CST 窗口里
+
+适用于本工具生成并完成保存的原生单电容扫描。先选定可信的本地扫描记录和一个空闲的可见 CST 窗口。下例沿用上节的 `$session` 与两个参数值，`$root` 指向含有 `.autocst` 的工程根目录。其他扫描请换成对应的 12 位编号和已求解的电容值，单位为 pF。
+
+~~~powershell
+$root = (Get-Location).Path
+$sweepId = Read-Host '输入上一步输出的 sweep_id'
+& $py -m integration.view_sweep $sweepId 0.20 0.30 --root $root --pid $session.cst_pid --creation-time $session.cst_creation_time --view phase --keep-open
+~~~
+
+命令复制 `sweep.cst` 和同名结果目录，在副本上按原生结果编号重新提取每个扫描点，与之前的报告和原始数据表比较。进入空窗口后按电容值选择曲线，从 Result Navigator 读回选择编号，再导出图片。副本、核验表、几何图与所选曲线放在 `.autocst/sweep_reviews/<查看编号>/`。保留窗口时，可在这里继续查看结果。省略 `--keep-open` 就在导出后关闭副本。
+
+`--view magnitude` 显示线性幅度，`--view geometry` 只显示结构并导出几何图。相位图显示 CST 端口参考面上的同极化反射。比较两态时应使用同一参考面，取复相位的最短夹角。显示结果不会启动新的仿真，不会改变原有的网格、功率或收敛判定。不要把其他来源的未核实工程传给此命令。
+
 ## 离线核实单个频点
 
 以下命令读取已结束的**单工况**，支持不接元件、单个并联型电阻、电容或电阻与电容并联的分裂贴片。使用 `cst.results` 离线打开原始工程，核对工程摘要、求解日志以及原先导出的曲线，读取 CST 实际激励功率和每个元件的耗散。原生扫描的各点请用对应扫描目录的 `report.json` 复核。
