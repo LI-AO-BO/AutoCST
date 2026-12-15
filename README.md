@@ -18,6 +18,8 @@ v0.3 增加结构化线性 lumped element：R/L/C 串并联、明确单位与连
 
 要检查多个端口的响应对控制量有多敏感，可以[求外部散射矩阵的导数](docs/SHUNT_DERIVATIVES.md)。支持一个控制量同时改变多个负载，并给出双边差分与互易电压核对方法。
 
+给定每个负载的导纳变化范围，还可以[估计电压和传输的变化上限](docs/LOAD_ENVELOPE.md)，先判断固定结构是否有足够的调节余量。
+
 ```text
 ChatGPT/Codex ── MCP ──┐
 MATLAB ── Python CLI ──┼─ 实验目标/边界 → 准备输入 → 审查 → 幂等提交
