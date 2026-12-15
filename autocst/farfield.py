@@ -8,8 +8,19 @@ from pathlib import Path
 
 import numpy as np
 
-# Vacuum, peak E at 1 m. A background medium or an RMS export needs a different normalization.
+# Vacuum default, peak E at 1 m. RMS exports require a different normalization.
 Z0_OHM = 376.730313668
+
+
+def wave_impedance(epsilon_r=1., mu_r=1.):
+    """Real positive wave impedance for a homogeneous isotropic lossless exterior."""
+    for value in (epsilon_r, mu_r):
+        if type(value) not in (int, float) or not 0 < value < math.inf:
+            raise ValueError("Supply positive, finite, real relative permittivity and permeability")
+    ohm = Z0_OHM * math.sqrt(mu_r) / math.sqrt(epsilon_r)
+    if not 0 < ohm < math.inf:
+        raise ValueError("Unrepresentable wave impedance")
+    return ohm
 
 
 @dataclass(frozen=True)
@@ -24,13 +35,13 @@ class Pattern:
     theta_deg: np.ndarray
     field: np.ndarray  # [phi, theta, (E_theta, E_phi)] complex peak amplitudes
 
-    def intensity(self):
-        return np.sum(abs(self.field)**2, axis=2)/(2*Z0_OHM)
+    def intensity(self, *, epsilon_r=1., mu_r=1.):
+        return np.sum(abs(self.field)**2, axis=2)/(2*wave_impedance(epsilon_r, mu_r))
 
-    def audit(self):
+    def audit(self, *, epsilon_r=1., mu_r=1.):
         """Integrate intensity in W/sr on the native grid. No interpolation or peak refinement."""
         phi, theta = np.deg2rad(self.phi_deg), np.deg2rad(self.theta_deg)
-        intensity = self.intensity()
+        intensity = self.intensity(epsilon_r=epsilon_r, mu_r=mu_r)
         trap = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
         integrated = float(trap(trap(intensity*np.sin(theta), theta, axis=1), phi))
         im, it = np.unravel_index(np.argmax(intensity), intensity.shape)
@@ -41,6 +52,7 @@ class Pattern:
             "sha256": self.sha256, "frequency_hz": self.frequency_hz, "position_m": list(self.position_m),
             "phi_count": len(phi), "theta_count": len(theta), "radiated_w": self.radiated_w,
             "accepted_w": self.accepted_w, "incident_w": self.incident_w,
+            "wave_impedance_ohm": wave_impedance(epsilon_r, mu_r),
             "integrated_w": integrated, "relative_integral_error": abs(integrated/self.radiated_w-1),
             "sample_max_phi_deg": float(self.phi_deg[im]), "sample_max_theta_deg": float(self.theta_deg[it]),
             "sample_max_directivity_dbi": 10*math.log10(4*math.pi*peak/self.radiated_w),

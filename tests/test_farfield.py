@@ -41,6 +41,19 @@ class TestFarfield(unittest.TestCase):
         self.assertAlmostEqual(a["sample_max_realized_gain_dbi"], 10*math.log10(p.radiated_w/.5))
         p.require_same_grid(p)
 
+    def test_lossless_exterior(self):
+        p = self.parse(fixture())
+        for eps, mu, scale in [(4., 1., 2.), (1., 4., .5), (2.5, 2.5, 1.)]:
+            with self.subTest(eps=eps, mu=mu):
+                a = p.audit(epsilon_r=eps, mu_r=mu)
+                self.assertAlmostEqual(a["wave_impedance_ohm"], Z0_OHM/scale)
+                self.assertAlmostEqual(a["integrated_w"], p.audit()["integrated_w"]*scale)
+        for x in (False, 0, -1, "2", 1-.1j, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                p.audit(epsilon_r=x)
+            with self.assertRaises(ValueError):
+                p.intensity(mu_r=x)
+
     def test_change_of_reference_frame(self):
         p = self.parse(fixture())
         for before, after in ((".1 0 -.5", ".2 0 -.5"), ("1e9", "2e9")):

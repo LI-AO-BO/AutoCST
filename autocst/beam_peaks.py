@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from .farfield import Pattern, Z0_OHM, read_ffs
+from .farfield import Pattern, read_ffs, wave_impedance
 
 
 def _angle(t1, p1, t2, p2):
@@ -79,11 +79,13 @@ def _sample(axis, angle):
     return int(match[0])
 
 
-def analyze(pattern: Pattern, *, exclusion_deg, targets=(), field=None, incident_w=None):
+def analyze(pattern: Pattern, *, exclusion_deg, targets=(), field=None, incident_w=None,
+            epsilon_r=1., mu_r=1.):
     """Return linear and dBi realized gain at (theta, phi) samples, strongest peak and competitor.
 
     For a synthesized pattern supply BOTH the total complex peak field at 1 m and incident
-    power. In that case the Pattern provides the grid only. No fitting or rescaling.
+    power. In that case the Pattern provides the grid only. Supply the lossless exterior's
+    relative constants explicitly for non-vacuum backgrounds. No fitting or rescaling.
     """
     if not 0 <= exclusion_deg < 180:
         raise ValueError("Expected a finite separation in [0, 180) degrees")
@@ -102,8 +104,9 @@ def analyze(pattern: Pattern, *, exclusion_deg, targets=(), field=None, incident
     if (not 0 < power < math.inf or E.shape != (len(phi), len(theta), 2)
             or not np.isfinite(E).all() or not np.allclose(E[0], E[-1], rtol=1e-6, atol=1e-8)):
         raise ValueError("Check incident power, complex polarizations and azimuth seam")
+    impedance = wave_impedance(epsilon_r, mu_r)
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        gain = np.sum(abs(E)**2, axis=2)*(2*math.pi/Z0_OHM/power)
+        gain = np.sum(abs(E)**2, axis=2)*(2*math.pi/impedance/power)
     if not np.isfinite(gain).all() or np.max(gain) <= 0:
         raise ValueError("No finite positive realized gain")
     closure = float(np.max(abs(gain[0]-gain[-1]))/np.max(gain))
@@ -139,6 +142,7 @@ def analyze(pattern: Pattern, *, exclusion_deg, targets=(), field=None, incident
                       if v["offset_from_peak_deg"] > exclusion_deg+1e-9), None)
     tied = sum(size for h, _, size in peaks if h == level)
     return {"source": "native" if native else "synthesized", "incident_w": power,
+            "wave_impedance_ohm": impedance,
             "frequency_hz": float(pattern.frequency_hz), "exclusion_deg": float(exclusion_deg),
             "seam_rel": closure, "pole_rel": polar, "targets": aim, "main": main,
             "unique_sample_maximum": tied == 1, "maximum_sample_count": tied,
@@ -151,8 +155,12 @@ if __name__ == "__main__":
     parser.add_argument("ffs")
     parser.add_argument("--target", type=float, action="append", nargs=2, metavar=("THETA", "PHI"))
     parser.add_argument("--exclusion-deg", type=float, required=True)
+    parser.add_argument("--epsilon-r", type=float, default=1.)
+    parser.add_argument("--mu-r", type=float, default=1.)
     args = parser.parse_args()
     pattern = read_ffs(args.ffs)
-    print(json.dumps({"power": pattern.audit(),
-                      "directions": analyze(pattern, exclusion_deg=args.exclusion_deg, targets=args.target or [])},
+    medium = dict(epsilon_r=args.epsilon_r, mu_r=args.mu_r)
+    print(json.dumps({"power": pattern.audit(**medium),
+                      "directions": analyze(pattern, exclusion_deg=args.exclusion_deg, targets=args.target or [],
+                                            **medium)},
                      indent=2, allow_nan=False))

@@ -37,6 +37,16 @@ class BeamPeaks(unittest.TestCase):
         self.assertEqual(r["local_maximum_regions"], 2)
         json.dumps(r, allow_nan=False)
 
+    def test_medium_scales_only_gain(self):
+        p = pattern([(60, 0, 4.), (120, 210, 2.)])
+        r = analyze(p, exclusion_deg=20, targets=[(60, 0)], epsilon_r=4.)
+        self.assertAlmostEqual(r["wave_impedance_ohm"], Z0_OHM/2)
+        self.assertAlmostEqual(r["main"]["gain"], 8.)
+        self.assertAlmostEqual(r["targets"][0]["gain"], 8.)
+        self.assertAlmostEqual(r["margin_db"], 10*math.log10(2.))
+        with self.assertRaises(ValueError):
+            analyze(p, exclusion_deg=20, mu_r=-1)
+
     def test_seam_is_cyclic(self):
         p = pattern([(90, 0, 2.), (90, 330, 1.9), (90, 180, 1.4)])
         r = analyze(p, exclusion_deg=0)
