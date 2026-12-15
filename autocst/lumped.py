@@ -100,6 +100,7 @@ def referenced_parameters(elements) -> set[str]:
 def normalize_lumped_elements(elements, parameters: dict) -> list[dict]:
     referenced_parameters(elements)
     result, names = [], set()
+    faces = {}
     fields = {"name", "type", "monitor", "face_width_y_mm", *VALUE_FIELDS, *POINT_FIELDS}
     for element in elements:
         unknown = set(element) - fields
@@ -142,6 +143,14 @@ def normalize_lumped_elements(elements, parameters: dict) -> list[dict]:
             y = points[0][1]
             if not (math.isfinite(y-width/2) and math.isfinite(y+width/2) and y-width/2 < y+width/2):
                 raise ValueError("Invalid or unresolvable face edges")
+            # Reversing the polarity changes the monitor sign, not the occupied face.
+            face = (width, *sorted(tuple(point) for point in points))
+            if face in faces:
+                raise ValueError(
+                    f"Coincident lumped faces: {faces[face]} and {name}. "
+                    "Use a single equivalent load or a separate circuit at one reference plane."
+                )
+            faces[face] = name
             canonical["face_width_y_mm"] = width
         result.append(canonical)
     return result

@@ -40,6 +40,28 @@ def native_value(history, setter):
 
 
 class LumpedInputTests(unittest.TestCase):
+    def test_coincident_faces_detected_before_history(self):
+        parts = [element(face_width_y_mm=.4),
+                 element(name="other", type="rlcparallel", resistance_ohm=80,
+                         monitor=False, face_width_y_mm=.4)]
+        before = deepcopy(parts)
+        for prepare in (normalize_lumped_elements, lumped_metadata, render_lumped_history):
+            with self.subTest(prepare=prepare), self.assertRaisesRegex(ValueError, "load1 and other"):
+                prepare(parts, {})
+        self.assertEqual(parts, before)
+
+    def test_coincident_faces_use_resolved_endpoints_in_either_direction(self):
+        parts = [element(face_width_y_mm=.25), element(name="backward", face_width_y_mm=.25,
+                 point1_mm=[0, 0, "d/2"], point2_mm=[0, "y-y", 0])]
+        self.assertEqual(len(normalize_lumped_elements(parts, {"d": 4, "y": 1})), 2)
+        with self.assertRaisesRegex(ValueError, "Coincident lumped faces"):
+            normalize_lumped_elements(parts, {"d": 2, "y": 1})
+
+    def test_disjoint_faces_on_a_shared_conductor_remain_distinct(self):
+        parts = [element(face_width_y_mm=.25), element(name="other", face_width_y_mm=.25,
+                 point1_mm=[0, 1, 0], point2_mm=[0, 1, 1])]
+        self.assertEqual(len(lumped_metadata(parts, {})["elements"]), 2)
+
     def test_capacitance_and_inductance_are_converted_to_native_si(self):
         source = [element(resistance_ohm=50, inductance_nh=1, capacitance_pf=1)]
         before = deepcopy(source)
