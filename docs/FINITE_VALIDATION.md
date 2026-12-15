@@ -96,6 +96,35 @@ assert round(gain.over_fixed_db, 2) == 2.55
 
 [指令表核算](../autocst/beam_table.py) · [峰位乱序与固定码反例](../tests/test_beam_table.py)
 
+## 怎样处理迭代停滞警告
+
+CST 的迭代求解器可能在中途报告收敛变慢。保存出现警告的迭代次数和当时的残差。继续监控内存、磁盘、时间和原生状态，按预设条件决定是否停止。即便随后收敛，保留警告也有助于估计计算代价。下面是一段合成日志，演示中途预警后最终达到容差的情况。
+
+~~~python
+from autocst.fd_convergence import inspect_iterations, iteration_warnings
+
+line = "Detected possible stagnation of the iterative solver (1.2e-3 after 30 iterations.)"
+assert iteration_warnings(line)[0].iteration == 30
+log = f"""Calculation 1 of 1 (Frequency: 2 GHz)
+{line}
+Stimulation port : 1
+Accuracy : 5.6e-7
+Iterations : 190
+Total Solver Time : 8 s
+Postprocessing finished.
+"""
+pending = inspect_iterations(log, limit=1e-6)
+assert pending.meets_limit and not pending.checked
+finished = inspect_iterations(log, limit=1e-6, native_success=True)
+assert finished.checked and finished.warnings[0].residual == 1.2e-3
+~~~
+
+- 运行中可用 `iteration_warnings` 读取同一份英文日志的快照。读到重复输出时，用最新快照替换上一份。若把 `output.txt`、消息树与 `Model.log` 拼接在一起，可能重复计算同一警告。
+- 结束后，用与本次工程对应的完整 `Model.log` 调用 `inspect_iterations`。该接口限定 CST 2025 英文频域迭代日志、单频、单激励和一组方程结果。多次计算或多组精度读数需要按真实任务分别核对。传入预先确定的残差上限，使用绑定求解器的实际返回值设置 `native_success`。状态未知时留空。示例中假定已取得原生成功状态。
+- `meets_limit` 只看方程的 `Accuracy`。没有这一项会返回 `None`。`checked` 还要求原生成功、单次计算与端口记录、迭代数、总求解时间和后处理结束等标志齐全。仍要检查工程与日志摘要、软件错误消息、网格、能量、对称性和实际结果树。方程解达到容差时，网格离散误差依然可能很大。
+
+[方程日志核对](../autocst/fd_convergence.py) · [停滞后收敛、未达限值和不完整日志测试](../tests/test_fd_convergence.py)
+
 建议把可复用的程序、接口说明与合成测试公开维护。项目几何、工程文件、运行数据、设备信息和访问凭据按各自的授权范围保存。
 
 [镜像检查](../autocst/mirror_check.py) · [解析源和端子测试](../tests/test_mirror_check.py) · [实验记录与恢复](RESEARCH_WORKFLOW.md)
