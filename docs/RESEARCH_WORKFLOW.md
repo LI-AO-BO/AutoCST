@@ -67,6 +67,31 @@ Codex 关闭时，已经提交的求解、导出和指标计算由执行器继�
 
 可在项目目录运行 `integration/render_research_report.py --root . --experiment-id <experiment_id>` 刷新 `.autocst/experiments/<experiment_id>/report.md` 与 `report.png`。报告列出逐轮参数差异、结果变化、决策和原始证据链接；这是可更新的汇总视图，各运行目录中的原始记录保留。数值复验汇总另外保存，不为了宣布通过而改写单轮分析。
 
+## 窗口意外退出后怎样接着做
+
+先把仍在运行、已返回但尚未导出、已中止三种状态分开。若仍有对应进程，核对创建时间、工程路径、求解状态和新日志。原生已经成功时，优先读取现有结果。原生中止时，保留原始工程和结果目录、启动与中止时间、内存采样和最后一次残差。原生消息只说明求解器记录了什么，未必能确定触发中止的人或程序。
+
+再次求解用独立目录。核对输入、建模历史各段、端口和负载方向、材料、网格文件、求解设置及激励。当这些都相同，只能说明重建的离散问题一致。若软件能从检查点继续，应记录检查点来源和恢复后的起始迭代。看到新日志重新从早期迭代开始时，把两次尝试分开计时，不合并残差。警告后的收敛检查见[频域求解日志](FINITE_VALIDATION.md)。
+
+## 导出远场后，哪些文件还能从原件恢复
+
+[远场导出](../integration/view_link.py)在独立副本上工作。工程文件、同名结果目录和新导出的复远场用途不同。下面的只读检查面向这类四面体网格副本。先在 CST 核实当前没有人打开副本，再核对原始运行和预览记录。即使两份工程的哈希相同，结果目录里的某个文件仍可能不同。
+
+~~~python
+from autocst.review_audit import audit_review
+
+# 两个目录各自直接包含 project.cst 和 project/，预览处另有 review.json。
+rows = audit_review(run_directory, review_directory)
+duplicates = {r.relative: r.sha256 for r in rows if r.status == "duplicate"}
+print(sum(r.size for r in rows if r.status == "duplicate"))
+~~~
+
+程序只读文件，核对运行和预览身份、原网格、控制记录以及每个端口导出的 FFS 文件。它把逐字节相同、内容变化、预览新增和文件链接分开。保留原始求解、导出文件、复核记录及所有变化内容。历史记录中标为保留打开的工程会被拒绝。是否正在使用要另查，不能只依赖旧标记。清理前先确认范围，把相对路径和哈希保存在独立清单中。
+
+清理后可调用 `audit_review(run_directory, review_directory, expected=duplicates)` 复核清单，清单要包含原工程文件与实际网格。返回的 `source_only` 表示原件仍符合先前摘要而副本成员已不存在。需要恢复时从原件复制缺少的同名成员，保留独有的预览内容，再次核对摘要。磁盘上的文件大小不代表求解器运行时能用的内存。
+
+[只读核对程序](../autocst/review_audit.py) · [合成副本、链接与变更测试](../tests/test_review_audit.py)
+
 ## 当前验收边界
 
 短算例、故障注入和后台健康记录各自提供不同证据。当前 16 小时后台存活与真实超过 12 小时的 CST 求解尚未完成验收。后台存活检查不是长时 CST 仿真，也不证明关闭 Codex、锁屏、注销和重启均可无条件连续求解。真实长作业、关闭应用和锁屏须分别报告实际验收状态，见 [VERIFICATION.md](../VERIFICATION.md)。v0.1 的短波导验收保留为历史记录，不代替 v0.2 的长时和恢复验收。
