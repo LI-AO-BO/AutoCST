@@ -244,7 +244,7 @@ MATLAB 通过 Python 子进程调用，无需在 MATLAB 进程中加载 CST Pyth
 .\.venv\Scripts\python.exe integration\render_research_report.py --root . --experiment-id <experiment_id>
 ```
 
-生成 `.autocst/experiments/<experiment_id>/report.md` 与 `report.png`，展示父运行、调整依据、参数差异、相位变化、目标误差和原始证据链接。报告是可更新的汇总视图，各轮原始记录保留；网格复验结论另外保存。完整对话工作流见[科研工作流](docs/RESEARCH_WORKFLOW.md)。
+生成 `.autocst/experiments/<experiment_id>/report.md` 与 `report.png`，展示父运行、调整依据、参数差异、相位变化、目标误差和原始证据链接。报告是可更新的汇总视图，各轮原始记录保留；网格复验结论另外保存。完整对话工作流见[科研工作流](docs/RESEARCH_WORKFLOW.md)。同一窗口并行求解两个独立工程时，参见[双工程启动与并行核验](docs/PAIRED_PROJECTS.md)。
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
