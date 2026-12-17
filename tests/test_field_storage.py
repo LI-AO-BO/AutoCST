@@ -2,7 +2,7 @@
 # [File Name] test_field_storage.py
 # [Author] Codex
 # [Last Updated] 2026-12-18
-# [Purpose/Description] Check field-only scope, immutable bytes, busy files and no-change defaults.
+# [Purpose/Description] Check manifest scope, immutable bytes, busy files and no-change defaults.
 import hashlib
 import json
 import os
@@ -62,6 +62,32 @@ class TestFieldStorage(unittest.TestCase):
         self.plan.write_text('{"state":"active","state":"closed_verified","files":{}}')
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             self.records()
+
+    def test_mesh_requires_its_own_mode_and_manifest(self):
+        name = "closed board/Result/3d.slim"
+        mesh = self.root / name
+        mesh.write_bytes(self.raw)
+        self.create({name: self.digest})
+        with self.assertRaises(ValueError):
+            self.records()
+        with self.assertRaises(ValueError):
+            list(store.verify(self.root, self.plan, mesh_only=True))
+        self.create({name: self.digest}, state="closed_mesh_verified")
+        with self.assertRaises(ValueError):
+            self.records()
+        with self.assertRaises(TypeError):
+            list(store.verify(self.root, self.plan, mesh_only="false"))
+        measured = list(store.verify(self.root, self.plan, mesh_only=True))
+        self.assertEqual([r["file"] for r in measured], [name])
+        self.assertEqual(measured[0]["state"], "verified")
+        self.assertEqual(mesh.read_bytes(), self.raw)
+
+    def test_mesh_does_not_expand_to_related_files(self):
+        for other in ("3d.slim", "Result/3d.slim", "board/Temp/3d.slim", "board/Result/3do.slim",
+                      "board/Result/3d.slim:stream", "board/Result/3d.slim.bak", self.name, "x.ffs"):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.create({other: self.digest}, state="closed_mesh_verified")
+                list(store.verify(self.root, self.plan, mesh_only=True))
 
     def test_wrong_digest_and_changed_plan(self):
         self.plan.write_bytes(self.plan.read_bytes() + b"\n")
@@ -129,6 +155,16 @@ class TestFieldStorage(unittest.TestCase):
         self.assertTrue(self.data.stat().st_file_attributes & stat.FILE_ATTRIBUTE_COMPRESSED)
         self.assertEqual(self.records(True)[0]["state"], "already_compressed")
         self.assertEqual(self.data.read_bytes(), self.raw)
+        name = "closed board/Result/3d.slim"
+        mesh = self.root / name
+        mesh.write_bytes(self.raw)
+        self.create({name: self.digest}, state="closed_mesh_verified")
+        with mesh.open("rb"), self.assertRaises(OSError):
+            list(store.verify(self.root, self.plan, mesh_only=True, apply_sha256=self.stamp))
+        record = list(store.verify(self.root, self.plan, mesh_only=True, apply_sha256=self.stamp))
+        self.assertIn(record[0]["state"], ("compressed", "already_compressed"))
+        self.assertTrue(mesh.stat().st_file_attributes & stat.FILE_ATTRIBUTE_COMPRESSED)
+        self.assertEqual(mesh.read_bytes(), self.raw)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 # [File Name] field_storage.py
 # [Author] Codex
 # [Last Updated] 2026-12-18
-# [Purpose/Description] Verify exact closed-project field files and optionally request transparent NTFS compression.
+# [Purpose/Description] Verify exact closed-project field or mesh files and optionally request transparent NTFS compression.
 """Read-only by default. The simulation coordinator owns closure and the trusted archive."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import sys
 from .review_audit import _node, _root
 
 
-def _plain(base, key):
+def _plain(base, key, *, mesh_only=False):
     if not isinstance(key, str) or not key:
         raise ValueError("Expected an exact relative filename")
     parts = key.split("/")
@@ -28,7 +28,10 @@ def _plain(base, key):
                 or name.rstrip(". ") != name
                 or re.fullmatch(r"(?i)(con|nul|aux|prn|com[0-9]|lpt[0-9])", name.split(".")[0].strip())):
             raise ValueError("Invalid path component")
-    if parts[-1] != "FieldSetFile.fsf" and not re.fullmatch(r".+\.ffs", parts[-1]):
+    if mesh_only:
+        if len(parts) < 3 or parts[-2:] != ["Result", "3d.slim"]:
+            raise ValueError("A mesh-only manifest requires project/Result/3d.slim")
+    elif parts[-1] != "FieldSetFile.fsf" and not re.fullmatch(r".+\.ffs", parts[-1]):
         raise ValueError("Only concrete far fields and field sets can be selected")
     p = base
     for part in parts:
@@ -53,7 +56,7 @@ def _verify(stream, expected, digest):
         h.update(block)
     check()
     if h.hexdigest() != digest:
-        raise ValueError("Field content differs from its recorded SHA-256")
+        raise ValueError("File content differs from its recorded SHA-256")
 
 
 @contextmanager
@@ -103,16 +106,19 @@ def _unique(pairs):
     return obj
 
 
-def verify(root, manifest, *, apply_sha256=None):
+def verify(root, manifest, *, apply_sha256=None, mesh_only=False):
     """Yield verified files. An interrupted batch can be inspected or resumed with the same digest."""
     base = _root(root)
     raw = Path(manifest).read_bytes()
     stamp = hashlib.sha256(raw).hexdigest()
     plan = json.loads(raw, object_pairs_hook=_unique)
+    if not isinstance(mesh_only, bool):
+        raise TypeError("mesh_only must be boolean")
+    expected = "closed_mesh_verified" if mesh_only else "closed_verified"
     if (not isinstance(plan, dict) or set(plan) != {"state", "files"}
-            or plan["state"] != "closed_verified" or not isinstance(plan["files"], dict)
+            or plan["state"] != expected or not isinstance(plan["files"], dict)
             or not plan["files"]):
-        raise ValueError("Expected a nonempty closed_verified field manifest")
+        raise ValueError(f"Expected a nonempty {expected} manifest")
     apply = apply_sha256 is not None
     if apply and apply_sha256 != stamp:
         raise ValueError("Review the current manifest before applying")
@@ -128,7 +134,7 @@ def verify(root, manifest, *, apply_sha256=None):
     for name, digest in plan["files"].items():
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Expected a lowercase SHA-256")
-        p, meta = _plain(base, name)
+        p, meta = _plain(base, name, mesh_only=mesh_only)
         identity = meta.st_dev, meta.st_ino
         if identity in identities:
             raise ValueError("Repeated file identity")
@@ -139,7 +145,7 @@ def verify(root, manifest, *, apply_sha256=None):
     for name, (path, before, digest) in selected.items():
         state = "verified"
         if apply:
-            _, current = _plain(base, name)
+            _, current = _plain(base, name, mesh_only=mesh_only)
             if not os.path.samestat(before, current):
                 raise ValueError("File replaced since review")
             with _exclusive(path) as (stream, compress):
@@ -149,7 +155,7 @@ def verify(root, manifest, *, apply_sha256=None):
                     compress()
                     state = "compressed"
                 _verify(stream, before, digest)
-            _, after = _plain(base, name)
+            _, after = _plain(base, name, mesh_only=mesh_only)
             if not os.path.samestat(before, after) or not after.st_file_attributes & stat.FILE_ATTRIBUTE_COMPRESSED:
                 raise OSError("Compression status could not be verified")
         yield dict(file=name, size=before.st_size, sha256=digest, state=state, manifest_sha256=stamp)
@@ -160,8 +166,10 @@ def main():
     cli.add_argument("root", type=Path)
     cli.add_argument("manifest", type=Path)
     cli.add_argument("--apply-sha256", help="Opt in using the exact reviewed manifest digest")
+    cli.add_argument("--mesh-only", action="store_true",
+                     help="Require a separate closed_mesh_verified manifest for archived Result/3d.slim files")
     args = cli.parse_args()
-    for record in verify(args.root, args.manifest, apply_sha256=args.apply_sha256):
+    for record in verify(args.root, args.manifest, apply_sha256=args.apply_sha256, mesh_only=args.mesh_only):
         print(json.dumps(record), flush=True)
 
 

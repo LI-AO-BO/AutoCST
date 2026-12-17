@@ -1,4 +1,4 @@
-# 已关闭的 CST 场文件怎样节省空间
+# 已归档的 CST 场文件和网格怎样节省空间
 
 更新时间：2026-12-18
 
@@ -7,8 +7,8 @@
 ## 从已核对的结果中选择文件
 
 1. 协调程序先核对求解已结束、输出完整、复数数据可读、日志和输入已封存。若项目失败、被中断或仍在写入，先保留现场。
-2. 从可信归档中取得每个文件的完整 SHA-256。清单包含 `state` 和 `files` 两项。前者只有在完成上述检查后才写为 `closed_verified`。后者将逐个相对路径映射到 由 64 个小写十六进制字符表示的 SHA-256 摘要。工具不会从一个状态字符串推断 CST 已经关闭。
-3. 选择一个受信任、固定的本地目录作为根目录。清单路径使用正斜杠，限定为英文字母、数字、空格、下划线、连字符和点组成的常见路径。只接受小写扩展名 `.ffs` 和文件名 `FieldSetFile.fsf`。项目本体、网格、活动缓存和目录不会进入压缩操作。
+2. 从可信归档中取得每个文件的完整 SHA-256。清单包含 `state` 和 `files` 两项。前者只有在完成上述检查后才写为 `closed_verified`。后者将逐个相对路径映射到由 64 个小写十六进制字符表示的 SHA-256 摘要。工具不会从一个状态字符串推断 CST 已经关闭。
+3. 选择一个受信任、固定的本地目录作为根目录。清单路径使用正斜杠，限定为英文字母、数字、空格、下划线、连字符和点组成的常见路径。默认模式只接受小写扩展名 `.ffs` 和文件名 `FieldSetFile.fsf`。工程文件、网格、活动缓存和目录都不能使用这份场清单。
 
 下面是结构示意。把占位文字换为对应归档的 SHA-256。清单和输出记录保留在本机。
 
@@ -39,6 +39,26 @@ python -B -m autocst.field_storage .\archive .\closed.json --apply-sha256 "替�
 执行前逐项校验完整列表，拒绝越界路径、重复对象、重解析点、多重硬链接、空文件及摘要不符。执行时逐个取得[独占文件句柄](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)，在同一句柄上先验证、再请求[文件系统压缩](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_set_compression)，最后重新读取全部字节。已有压缩的文件仍要校验。请勿在有人能够同时替换路径的目录中运行。
 
 若中途失败，前面完成的文件可能已经压缩。保留已输出的逐行记录，排查占用、空间或摘要变化，核对后可用同一清单继续。工具不删除文件。需要恢复未压缩存储时，预留展开空间，按[微软的 compact 命令说明](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact)逐一对明确文件使用 `/U`，完成后再做只读核对。
+
+## 只处理已封存的网格
+
+需要单独节省网格占用时，先核对工程已关闭，原生求解成功、结果回读完成，归档中保存的网格摘要与本机文件逐项一致。把结项时记录的 SHA-256 写入另一份清单。这个选项只改变 NTFS 的存储方式，不重画网格。它不允许其他后缀为 `.slim` 的文件，也不接受场文件。
+
+```json
+{
+  "state": "closed_mesh_verified",
+  "files": {
+    "case1/case1/Result/3d.slim": "<archived mesh sha256>"
+  }
+}
+```
+
+预览和执行两次都要指定 `--mesh-only`。场清单与网格清单不能互用。网格所在的工程目录必须在指定根目录之下。
+
+```powershell
+python -B -m autocst.field_storage .\archive .\meshes.json --mesh-only
+python -B -m autocst.field_storage .\archive .\meshes.json --mesh-only --apply-sha256 "替换为网格清单的预览摘要"
+```
 
 ## 如何评估效果
 
