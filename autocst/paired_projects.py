@@ -99,6 +99,48 @@ def fd_workers(pid: int) -> tuple[Worker, ...]:
     return tuple(workers)
 
 
+def inspect_start(session, *, workers=fd_workers) -> dict:
+    """Observe one ambiguous submission without changing either solver or project.
+
+    The worker list covers the entire frontend, not necessarily this tab.
+    A past message can remain in the history after an unrelated message.
+    Do not infer completion, license availability or permission to resubmit.
+    """
+    b = session.binding
+    if not b or session.project is None or not session.de.is_connected():
+        raise RuntimeError("No bound CST project")
+    pid = b["cst_pid"]
+    path = session.project_path.resolve(strict=True)
+
+    def verify():
+        if (not matches_process(b) or session.de.pid() != pid
+                or path != Path(b["project_path"]).resolve(strict=True)
+                or path != Path(session.project.filename()).resolve(strict=True)
+                or path.parent != session.run_dir.resolve(strict=True)
+                or path not in {Path(q).resolve(strict=True) for q in session.de.list_open_projects()}):
+            raise RuntimeError("CST session or project changed during observation")
+
+    verify()
+    model = session.project.model3d
+    running = bool(model.is_solver_running(timeout=15))
+    info = model.get_solver_run_info(timeout=15)
+    state = info.get("state")
+    if state not in ("RUNNING", "SUCCESS", "ABORTED", "FAILED", "PAUSED", "ERROR", "IDLE"):
+        state = "UNKNOWN"
+    messages = session.project.get_messages()
+    notices = ["waiting for frontend license" in str(m.get("text", "")).lower() for m in messages]
+    observed = tuple(workers(pid))
+    log = path.with_suffix("") / "Result" / "Model.log"
+    try:
+        size = log.stat().st_size
+    except FileNotFoundError:
+        size = None
+    verify()
+    return dict(tick=time.monotonic(), running=running, state=state, messages=len(notices),
+                frontend_notice_seen=any(notices), last_message_is_wait=bool(notices and notices[-1]),
+                model_log_bytes=size, frontend_workers=[asdict(w) for w in observed])
+
+
 def sample_pair(left, right, *, workers=fd_workers) -> Sample:
     """Read only. Keep both projects open until measurements are complete."""
     pair = (left, right)

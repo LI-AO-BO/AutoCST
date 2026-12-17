@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from autocst.paired_projects import Sample, Worker, overlap_seconds, sample_pair, start_pair
+from autocst.paired_projects import Sample, Worker, inspect_start, overlap_seconds, sample_pair, start_pair
 
 
 def point(t, cpu1=1., cpu2=1.):
@@ -87,6 +87,45 @@ class Pair(unittest.TestCase):
             start_pair(self.a, self.b)
         self.a.start.assert_not_called()
         self.b.start.assert_not_called()
+
+    def test_live_request_can_be_waiting(self):
+        model = self.a.project.model3d
+        model.is_solver_running.return_value = True
+        model.get_solver_run_info = Mock(return_value={"state": "RUNNING", "message": "internal"})
+        self.a.project.get_messages = Mock(return_value=[{"text": "Waiting for frontend license..."}])
+        info = inspect_start(self.a, workers=lambda pid: ())
+        self.assertTrue(info["running"] and info["frontend_notice_seen"] and info["last_message_is_wait"])
+        self.assertIsNone(info["model_log_bytes"])
+        self.assertEqual(info["frontend_workers"], [])
+        self.assertNotIn("internal", str(info))
+        self.assertNotIn(str(self.root), str(info))
+        self.a.start.assert_not_called()
+        self.b.start.assert_not_called()
+
+    def test_distinguish_history_from_last_message_and_other_workers(self):
+        model = self.a.project.model3d
+        model.get_solver_run_info = Mock(return_value={"state": "unexpected detail"})
+        self.a.project.get_messages = Mock(return_value=[
+            {"text": "Waiting for frontend license..."}, {"text": "Another message"}])
+        log = self.a.project_path.with_suffix("") / "Result" / "Model.log"
+        log.parent.mkdir(parents=True)
+        log.write_bytes(b"abc")
+        info = inspect_start(self.a, workers=lambda pid: (Worker(77, 9., 1.),))
+        self.assertTrue(info["frontend_notice_seen"])
+        self.assertFalse(info["last_message_is_wait"])
+        self.assertFalse(info["running"])
+        self.assertEqual(info["state"], "UNKNOWN")
+        self.assertEqual(info["model_log_bytes"], 3)
+        self.assertEqual(info["frontend_workers"][0]["pid"], 77)
+        self.assertNotIn("unexpected detail", str(info))
+
+    def test_changed_binding_during_observation(self):
+        self.a.project.model3d.get_solver_run_info = Mock(return_value={})
+        self.a.project.get_messages = Mock(return_value=[])
+        self.identity.side_effect = [True, False]
+        with self.assertRaises(RuntimeError):
+            inspect_start(self.a, workers=lambda pid: ())
+        self.a.start.assert_not_called()
 
     def test_wrong_identity_or_extra_tab(self):
         with self.assertRaises(RuntimeError):
