@@ -76,6 +76,15 @@ python -B -m autocst.field_storage .\archive .\support.json --mesh-support
 python -B -m autocst.field_storage .\archive .\support.json --mesh-support --apply-sha256 "替换为本清单预览摘要"
 ```
 
+## 保存方向图时
+
+部分工程在 `Result` 下按端口保存方向图。例如 `farfield (#0000)_1(1).feh` 和 `TotalFarfield_37.fme`。先按前述流程核对工程和原始结果，单独保存精确的路径及摘要，使用 `closed_pattern_verified` 清单。只允许这两种格式，端口号限 1 至 999。监视器编号固定为 `#0000`，模式固定为 1。括号和井号仅在这一文件名的对应位置有效，不允许在目录中使用。其他场数据和数据库保持原状。
+
+```powershell
+python -B -m autocst.field_storage .\archive .\patterns.json --pattern-results
+python -B -m autocst.field_storage .\archive .\patterns.json --pattern-results --apply-sha256 "替换为本清单预览摘要"
+```
+
 ## 如何评估效果
 
 输出的 `size` 是原始字节数。压缩收益取决于内容，可能很小。单个文件实际节约量与整卷可用空间变化受不同因素影响。应在下批提交前重新测量磁盘可用量、预计增长、物理内存与提交余量。[同一窗口的双工程调度](PAIRED_PROJECTS.md)仍按各自的资源预算执行。

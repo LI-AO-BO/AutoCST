@@ -20,13 +20,19 @@ from .review_audit import _node, _root
 
 
 _MESH_SUPPORT = frozenset(("3do.slim", "Mesh_Input.Entities2Mesh.tet", "sat.tet", "tetquality.tet"))
+_PATTERN = re.compile(
+    r"(?:farfield \(#0000\)_[1-9][0-9]{0,2}\(1\)\.feh|TotalFarfield_[1-9][0-9]{0,2}\.fme)"
+)
 
 
-def _plain(base, key, *, mesh_only=False, mesh_support=False):
+def _plain(base, key, *, mesh_only=False, mesh_support=False, pattern_results=False):
     if not isinstance(key, str) or not key:
         raise ValueError("Expected an exact relative filename")
     parts = key.split("/")
-    for name in parts:
+    if pattern_results and (len(parts) < 3 or parts[-2] != "Result" or not _PATTERN.fullmatch(parts[-1])):
+        raise ValueError("Expected a named radiation pattern in project/Result")
+    # Only the exact CST label in the last component may contain parentheses and a hash sign.
+    for name in (parts[:-1] if pattern_results else parts):
         if (not re.fullmatch(r"[A-Za-z0-9_. -]+", name)
                 or name.rstrip(". ") != name
                 or re.fullmatch(r"(?i)(con|nul|aux|prn|com[0-9]|lpt[0-9])", name.split(".")[0].strip())):
@@ -37,7 +43,7 @@ def _plain(base, key, *, mesh_only=False, mesh_support=False):
     elif mesh_support:
         if len(parts) < 3 or parts[-2] != "Result" or parts[-1] not in _MESH_SUPPORT:
             raise ValueError("Expected an explicitly supported companion in project/Result")
-    elif parts[-1] != "FieldSetFile.fsf" and not re.fullmatch(r".+\.ffs", parts[-1]):
+    elif not pattern_results and parts[-1] != "FieldSetFile.fsf" and not re.fullmatch(r".+\.ffs", parts[-1]):
         raise ValueError("Only concrete far fields and field sets can be selected")
     p = base
     for part in parts:
@@ -112,19 +118,22 @@ def _unique(pairs):
     return obj
 
 
-def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=False):
+def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=False, pattern_results=False):
     """Yield verified files. An interrupted batch can be inspected or resumed with the same digest."""
     base = _root(root)
     raw = Path(manifest).read_bytes()
     stamp = hashlib.sha256(raw).hexdigest()
     plan = json.loads(raw, object_pairs_hook=_unique)
-    if not isinstance(mesh_only, bool) or not isinstance(mesh_support, bool):
-        raise TypeError("Mesh flags must be boolean")
-    if mesh_only and mesh_support:
-        raise ValueError("Use separate manifests for the primary mesh and its companions")
+    modes = dict(mesh_only=mesh_only, mesh_support=mesh_support, pattern_results=pattern_results)
+    if any(not isinstance(enabled, bool) for enabled in modes.values()):
+        raise TypeError("Scope flags must be boolean")
+    if sum(modes.values()) > 1:
+        raise ValueError("Use a separate manifest for each file group")
     expected = "closed_mesh_verified" if mesh_only else "closed_verified"
     if mesh_support:
         expected = "closed_mesh_support_verified"
+    if pattern_results:
+        expected = "closed_pattern_verified"
     if (not isinstance(plan, dict) or set(plan) != {"state", "files"}
             or plan["state"] != expected or not isinstance(plan["files"], dict)
             or not plan["files"]):
@@ -144,7 +153,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=F
     for name, digest in plan["files"].items():
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Expected a lowercase SHA-256")
-        p, meta = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
+        p, meta = _plain(base, name, **modes)
         identity = meta.st_dev, meta.st_ino
         if identity in identities:
             raise ValueError("Repeated file identity")
@@ -155,7 +164,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=F
     for name, (path, before, digest) in selected.items():
         state = "verified"
         if apply:
-            _, current = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
+            _, current = _plain(base, name, **modes)
             if not os.path.samestat(before, current):
                 raise ValueError("File replaced since review")
             with _exclusive(path) as (stream, compress):
@@ -165,7 +174,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=F
                     compress()
                     state = "compressed"
                 _verify(stream, before, digest)
-            _, after = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
+            _, after = _plain(base, name, **modes)
             if not os.path.samestat(before, after) or not after.st_file_attributes & stat.FILE_ATTRIBUTE_COMPRESSED:
                 raise OSError("Compression status could not be verified")
         yield dict(file=name, size=before.st_size, sha256=digest, state=state, manifest_sha256=stamp)
@@ -181,9 +190,12 @@ def main():
                        help="Require a separate closed_mesh_verified manifest for archived Result/3d.slim files")
     group.add_argument("--mesh-support", action="store_true",
                        help="Use a separate closed_mesh_support_verified manifest for named mesh companions")
+    group.add_argument("--pattern-results", action="store_true",
+                       help="Use a separate closed_pattern_verified manifest for named radiation patterns")
     args = cli.parse_args()
     for record in verify(args.root, args.manifest, apply_sha256=args.apply_sha256,
-                         mesh_only=args.mesh_only, mesh_support=args.mesh_support):
+                         mesh_only=args.mesh_only, mesh_support=args.mesh_support,
+                         pattern_results=args.pattern_results):
         print(json.dumps(record), flush=True)
 
 

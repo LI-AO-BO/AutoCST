@@ -117,6 +117,40 @@ class TestFieldStorage(unittest.TestCase):
             with self.subTest(name=key), self.assertRaises(ValueError):
                 list(store.verify(self.root, self.plan, mesh_support=True))
 
+    def test_pattern_results_require_explicit_choice(self):
+        files = {}
+        for name in ("farfield (#0000)_1(1).feh", "TotalFarfield_37.fme"):
+            p = self.data.parent / name
+            p.write_bytes(self.raw)
+            files[p.relative_to(self.root).as_posix()] = self.digest
+        self.create(files, "closed_pattern_verified")
+        records = list(store.verify(self.root, self.plan, pattern_results=True))
+        self.assertEqual(list(files), [r["file"] for r in records])
+        self.assertEqual({r["state"] for r in records}, {"verified"})
+        for opts in ({}, {"mesh_only": True}, {"mesh_support": True},
+                     {"mesh_support": True, "pattern_results": True}):
+            with self.assertRaises(ValueError):
+                list(store.verify(self.root, self.plan, **opts))
+        with self.assertRaises(TypeError):
+            list(store.verify(self.root, self.plan, pattern_results=1))
+        self.create(files)
+        with self.assertRaises(ValueError):
+            list(store.verify(self.root, self.plan, pattern_results=True))
+        with self.assertRaises(ValueError):
+            self.records()
+
+    def test_pattern_labels_are_never_globs_or_directory_exceptions(self):
+        label = "farfield (#0000)_1(1).feh"
+        for key in (label, "Result/" + label, "(case)/Result/" + label, "a/Temp/" + label,
+                    "case/Result/farfield (#0000)_*(1).feh", "case/Result/farfield (#0000)_1(2).feh",
+                    "case/Result/farfield (#0001)_1(1).feh", "case/Result/TotalFarfield_0.fme",
+                    "case/Result/TotalFarfield_１.fme", "case/Result/TotalFarfield_1.fme:stream",
+                    "case/Result/" + label + ".bak", "case/Result/Mesh_Input.Entities2Mesh.tet",
+                    "case/Result/Storage.sdb", "case/Result/Model.db", self.name):
+            self.create({key: self.digest}, "closed_pattern_verified")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                list(store.verify(self.root, self.plan, pattern_results=True))
+
     def test_wrong_digest_and_changed_plan(self):
         self.plan.write_bytes(self.plan.read_bytes() + b"\n")
         with self.assertRaisesRegex(ValueError, "current manifest"):
