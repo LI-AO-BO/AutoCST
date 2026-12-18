@@ -89,6 +89,34 @@ class TestFieldStorage(unittest.TestCase):
                 self.create({other: self.digest}, state="closed_mesh_verified")
                 list(store.verify(self.root, self.plan, mesh_only=True))
 
+    def test_support_is_separate_from_mesh_and_field(self):
+        expected = ["3do.slim", "Mesh_Input.Entities2Mesh.tet", "sat.tet", "tetquality.tet"]
+        files = {}
+        for name in expected:
+            p = self.data.parent / name
+            p.write_bytes(self.raw)
+            files[p.relative_to(self.root).as_posix()] = self.digest
+        self.create(files, state="closed_mesh_support_verified")
+        records = list(store.verify(self.root, self.plan, mesh_support=True))
+        self.assertEqual([r["file"] for r in records], list(files))
+        self.assertEqual({r["state"] for r in records}, {"verified"})
+        for options in ({}, {"mesh_only": True}, {"mesh_only": True, "mesh_support": True}):
+            with self.assertRaises(ValueError):
+                list(store.verify(self.root, self.plan, **options))
+        with self.assertRaises(TypeError):
+            list(store.verify(self.root, self.plan, mesh_support=1))
+        self.create(files, state="closed_mesh_verified")
+        with self.assertRaises(ValueError):
+            list(store.verify(self.root, self.plan, mesh_support=True))
+
+    def test_support_does_not_select_other_outputs(self):
+        for key in ("3do.slim", "Result/sat.tet", "case/work/sat.tet", "case/Result/3d.slim",
+                    "case/Result/3do.slim:stream", "case/Result/a.tet", "case/Result/sat.tet.bak",
+                    "case/Result/Model.db", self.name, "case/project.cst"):
+            self.create({key: self.digest}, state="closed_mesh_support_verified")
+            with self.subTest(name=key), self.assertRaises(ValueError):
+                list(store.verify(self.root, self.plan, mesh_support=True))
+
     def test_wrong_digest_and_changed_plan(self):
         self.plan.write_bytes(self.plan.read_bytes() + b"\n")
         with self.assertRaisesRegex(ValueError, "current manifest"):

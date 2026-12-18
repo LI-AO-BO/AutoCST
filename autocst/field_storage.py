@@ -19,7 +19,10 @@ import sys
 from .review_audit import _node, _root
 
 
-def _plain(base, key, *, mesh_only=False):
+_MESH_SUPPORT = frozenset(("3do.slim", "Mesh_Input.Entities2Mesh.tet", "sat.tet", "tetquality.tet"))
+
+
+def _plain(base, key, *, mesh_only=False, mesh_support=False):
     if not isinstance(key, str) or not key:
         raise ValueError("Expected an exact relative filename")
     parts = key.split("/")
@@ -31,6 +34,9 @@ def _plain(base, key, *, mesh_only=False):
     if mesh_only:
         if len(parts) < 3 or parts[-2:] != ["Result", "3d.slim"]:
             raise ValueError("A mesh-only manifest requires project/Result/3d.slim")
+    elif mesh_support:
+        if len(parts) < 3 or parts[-2] != "Result" or parts[-1] not in _MESH_SUPPORT:
+            raise ValueError("Expected an explicitly supported companion in project/Result")
     elif parts[-1] != "FieldSetFile.fsf" and not re.fullmatch(r".+\.ffs", parts[-1]):
         raise ValueError("Only concrete far fields and field sets can be selected")
     p = base
@@ -106,15 +112,19 @@ def _unique(pairs):
     return obj
 
 
-def verify(root, manifest, *, apply_sha256=None, mesh_only=False):
+def verify(root, manifest, *, apply_sha256=None, mesh_only=False, mesh_support=False):
     """Yield verified files. An interrupted batch can be inspected or resumed with the same digest."""
     base = _root(root)
     raw = Path(manifest).read_bytes()
     stamp = hashlib.sha256(raw).hexdigest()
     plan = json.loads(raw, object_pairs_hook=_unique)
-    if not isinstance(mesh_only, bool):
-        raise TypeError("mesh_only must be boolean")
+    if not isinstance(mesh_only, bool) or not isinstance(mesh_support, bool):
+        raise TypeError("Mesh flags must be boolean")
+    if mesh_only and mesh_support:
+        raise ValueError("Use separate manifests for the primary mesh and its companions")
     expected = "closed_mesh_verified" if mesh_only else "closed_verified"
+    if mesh_support:
+        expected = "closed_mesh_support_verified"
     if (not isinstance(plan, dict) or set(plan) != {"state", "files"}
             or plan["state"] != expected or not isinstance(plan["files"], dict)
             or not plan["files"]):
@@ -134,7 +144,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False):
     for name, digest in plan["files"].items():
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("Expected a lowercase SHA-256")
-        p, meta = _plain(base, name, mesh_only=mesh_only)
+        p, meta = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
         identity = meta.st_dev, meta.st_ino
         if identity in identities:
             raise ValueError("Repeated file identity")
@@ -145,7 +155,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False):
     for name, (path, before, digest) in selected.items():
         state = "verified"
         if apply:
-            _, current = _plain(base, name, mesh_only=mesh_only)
+            _, current = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
             if not os.path.samestat(before, current):
                 raise ValueError("File replaced since review")
             with _exclusive(path) as (stream, compress):
@@ -155,7 +165,7 @@ def verify(root, manifest, *, apply_sha256=None, mesh_only=False):
                     compress()
                     state = "compressed"
                 _verify(stream, before, digest)
-            _, after = _plain(base, name, mesh_only=mesh_only)
+            _, after = _plain(base, name, mesh_only=mesh_only, mesh_support=mesh_support)
             if not os.path.samestat(before, after) or not after.st_file_attributes & stat.FILE_ATTRIBUTE_COMPRESSED:
                 raise OSError("Compression status could not be verified")
         yield dict(file=name, size=before.st_size, sha256=digest, state=state, manifest_sha256=stamp)
@@ -166,10 +176,14 @@ def main():
     cli.add_argument("root", type=Path)
     cli.add_argument("manifest", type=Path)
     cli.add_argument("--apply-sha256", help="Opt in using the exact reviewed manifest digest")
-    cli.add_argument("--mesh-only", action="store_true",
-                     help="Require a separate closed_mesh_verified manifest for archived Result/3d.slim files")
+    group = cli.add_mutually_exclusive_group()
+    group.add_argument("--mesh-only", action="store_true",
+                       help="Require a separate closed_mesh_verified manifest for archived Result/3d.slim files")
+    group.add_argument("--mesh-support", action="store_true",
+                       help="Use a separate closed_mesh_support_verified manifest for named mesh companions")
     args = cli.parse_args()
-    for record in verify(args.root, args.manifest, apply_sha256=args.apply_sha256, mesh_only=args.mesh_only):
+    for record in verify(args.root, args.manifest, apply_sha256=args.apply_sha256,
+                         mesh_only=args.mesh_only, mesh_support=args.mesh_support):
         print(json.dumps(record), flush=True)
 
 

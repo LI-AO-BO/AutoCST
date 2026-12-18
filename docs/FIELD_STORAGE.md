@@ -60,6 +60,22 @@ python -B -m autocst.field_storage .\archive .\meshes.json --mesh-only
 python -B -m autocst.field_storage .\archive .\meshes.json --mesh-only --apply-sha256 "替换为网格清单的预览摘要"
 ```
 
+## 同一个工程还保留其他网格文件时
+
+先使用已验证的项目清单检查主网格、工程文件和结果记录，逐项确认本机工程已关闭。需要节省更多空间时，可将下列四个文件中实际存在且已核对的项目放到单独的清单。每个路径必须在对应工程的 `Result` 下。
+
+- `3do.slim`
+- `Mesh_Input.Entities2Mesh.tet`
+- `sat.tet`
+- `tetquality.tet`
+
+新清单的 `state` 使用 `closed_mesh_support_verified`。如果历史归档中只登记了主网格的摘要，先对配套文件逐一计算独立摘要并在本机保存。该摘要只支持验证压缩前后的字节一致性，不能追溯证明文件从结项至今一直未变。程序不会从主网格路径自动寻找或改动配套文件。主网格、配套文件和场数据各自检查，禁止混用不同清单和执行摘要。
+
+```powershell
+python -B -m autocst.field_storage .\archive .\support.json --mesh-support
+python -B -m autocst.field_storage .\archive .\support.json --mesh-support --apply-sha256 "替换为本清单预览摘要"
+```
+
 ## 如何评估效果
 
 输出的 `size` 是原始字节数。压缩收益取决于内容，可能很小。单个文件实际节约量与整卷可用空间变化受不同因素影响。应在下批提交前重新测量磁盘可用量、预计增长、物理内存与提交余量。[同一窗口的双工程调度](PAIRED_PROJECTS.md)仍按各自的资源预算执行。
