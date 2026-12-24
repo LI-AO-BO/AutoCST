@@ -1,7 +1,8 @@
-"""Bounded, read-only probe for a specifically selected local CST process."""
+"""Bounded CST probes, with optional local storage of an explicit process identity."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -62,6 +63,66 @@ def inspect_session(pid: int, expected_creation_time: str | None = None, *, time
     if (report["cst_pid"] != pid or report["cst_creation_time"] != created or
             get_process_identity(pid) != identity):
         raise RuntimeError("Probe receipt and live process identity disagree")
+    return report
+
+
+def startup_status() -> dict:
+    """Check for elevation flags without starting an application or returning local paths."""
+    from .config import find_cst
+    from .cst_backend import launch_permission_diagnostic
+
+    root = find_cst()
+    installed = root is not None and (root / "AMD64" / "CST DESIGN ENVIRONMENT_AMD64.exe").is_file()
+    check = launch_permission_diagnostic(root) if installed else {}
+    return {"installed": installed, "checked": check.get("checked", False),
+            "administrator_required": check.get("administrator_required"),
+            "worker_elevated": check.get("worker_elevated"), "blocked": check.get("blocked"),
+            "license_checked": False, "solver_checked": False}
+
+
+def _binding(root: Path, name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
+        raise ValueError("Session names must be 1-48 ASCII letters, digits, hyphens or underscores, starting alphanumeric")
+    folder = Path(root).resolve() / ".autocst"
+    path = folder / ("session-" + name.lower() + ".json")
+    if folder.resolve() != folder or path.is_symlink() or path.resolve() != path:
+        raise ValueError("Expected a local session file inside .autocst")
+    return path
+
+
+def _read_binding(path: Path) -> tuple[int, str]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or set(data) != {"cst_pid", "cst_creation_time"} or
+            type(data["cst_pid"]) is not int or not 0 < data["cst_pid"] < 2**31 or
+            not isinstance(data["cst_creation_time"], str) or
+            not re.fullmatch(r"[0-9]{1,20}", data["cst_creation_time"])):
+        raise ValueError("Invalid saved CST identity")
+    return data["cst_pid"], data["cst_creation_time"]
+
+
+def local_session(root: Path, pid: int | None = None, creation_time: str | None = None, *,
+                  remember: str | None = None, resume: str | None = None, preflight: bool = False) -> dict:
+    """Reuse only an explicitly selected identity. Never start a replacement on failure."""
+    if sum((pid is not None, resume is not None, preflight)) != 1:
+        raise ValueError("Select one PID, --resume, or --preflight")
+    if pid is None and (creation_time is not None or remember is not None):
+        raise ValueError("--creation-time and --remember require an explicit PID")
+    if preflight:
+        return startup_status()
+    if resume is not None:
+        pid, creation_time = _read_binding(_binding(root, resume))
+    dst = _binding(root, remember) if remember is not None else None
+    report = inspect_session(pid, creation_time)
+    if dst is not None:
+        pair = (report["cst_pid"], report["cst_creation_time"])
+        dst.parent.mkdir(exist_ok=True)
+        try:
+            with dst.open("x", encoding="utf-8") as f:
+                json.dump({"cst_pid": pair[0], "cst_creation_time": pair[1]}, f)
+        except FileExistsError:
+            if _read_binding(dst) != pair:
+                raise FileExistsError("Session name already bound. Use a fresh name for a new process.") from None
+    # An occupied session is useful to recognize, but this probe never makes it available for writing.
     return report
 
 

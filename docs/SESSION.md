@@ -1,8 +1,23 @@
 # 专用会话和单次求解
 
-更新于 2026-12-14。适用于 Windows、CST Studio Suite 2025 和本仓库的 Python 环境。
+更新于 2026-12-24。适用于 Windows、CST Studio Suite 2025 和本仓库的 Python 环境。
 
 第一次接入一台电脑，先用空波导校准。它有已知的传播规律，能发现长度、频率、单位、端口和求解器设置上的问题。再给波导加一个已知 RC 负载，检查端点、电压电流和耗散。两项完成之后再换成研究对象。
+
+## 先检查，再复用
+
+同一个专用 CST 窗口可以连续做多项任务。下面的第一行仅读启动条件，第二行在**第一次**申请一个新窗口并给它起名，第三行在换了终端、助手重启或下一批工作开始时查回原窗口。已有专用实例时，用 `-CstPid` 加 `-Remember bench` 代替第二行。
+
+```powershell
+.\Start-CstSession.ps1 -Preflight
+.\Start-CstSession.ps1 -New -Visible -Remember bench
+$session = .\Start-CstSession.ps1 -Resume bench | Out-String | ConvertFrom-Json
+```
+
+- `blocked=true` 表示已知的管理员运行标记会挡住当前进程直接新建。CST 可能已经在运行，此时仍可按名检查。许可证和其他启动条件不能靠这一项排除。Windows 的[提权确认](https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/user-account-control/how-it-works)由系统处理。程序不会点击安全桌面或改动权限。
+- 名称使用 1 至 48 个英文字母、数字、连字符或下划线，以字母或数字开头，大小写等价。只在当前工作副本的 `.autocst/` 保存进程号及创建时间。名称不随代码上传。每次重连都现场查询工程数和静默模式，不沿用旧值。即使进程号被 Windows 重新分配，旧名称也不会选中新进程。
+- `empty_session=false` 表示仍有工程，保留现场。重连仅检查原进程，不会恢复或重复提交求解。检查超时、窗口已关闭或电脑重启时均不会自动启动。先查原作业及文件。确认需要新实例时显式使用 `-New` 和新名称。
+- Python 和 MATLAB 可调用同一命令行。依次使用 `research session --preflight`、`research session <pid> --remember bench` 和 `research session --resume bench`，前面加 `python -m autocst`。现有按进程号检查的命令保持可用。
 
 ## 选定实例
 

@@ -27,8 +27,12 @@ def _add_research_commands(commands) -> None:
     research = commands.add_parser("research", help="Manage v0.2 research experiments and runner events")
     actions = research.add_subparsers(dest="research_command", required=True)
     actions.add_parser("environment")
-    probe = actions.add_parser("session", help="Probe a specific CST PID without opening or changing projects")
-    probe.add_argument("cst_pid", type=int)
+    probe = actions.add_parser("session", help="Check startup or probe a selected CST process")
+    target = probe.add_mutually_exclusive_group(required=True)
+    target.add_argument("cst_pid", type=int, nargs="?")
+    target.add_argument("--resume", help="Probe a saved identity without launching any application")
+    target.add_argument("--preflight", action="store_true", help="Check known Windows launch requirements")
+    probe.add_argument("--remember", help="Store the verified PID and creation time under a local name")
     probe.add_argument("--creation-time", help="Exact process creation time from a prior session receipt")
     once = actions.add_parser("run-one", help="Synchronously execute or recover just the named queue head")
     once.add_argument("run_id")
@@ -83,12 +87,14 @@ def _add_research_commands(commands) -> None:
 
 
 def _run_research(args) -> dict:
-    api = _research_service(args.root)
     command = args.research_command
+    if command == "session":
+        from .session import local_session
+        return local_session(args.root, args.cst_pid, args.creation_time, remember=args.remember,
+                             resume=args.resume, preflight=args.preflight)
+    api = _research_service(args.root)
     if command == "environment":
         return api.environment()
-    if command == "session":
-        return api.inspect_session(args.cst_pid, args.creation_time)
     if command == "run-one":
         return api.run_one(args.run_id)
     if command == "result-tree":

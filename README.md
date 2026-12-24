@@ -98,6 +98,8 @@ cd AutoCST
 
 也可以不安装常驻 Runner。运行 `.\setup.ps1` 后，用 `.\Start-CstSession.ps1 -New -Visible` 启动并显示空白 CST，或者用 `-CstPid` 指定已有实例。前台命令 `research run-one <run_id>` 只处理指定任务。完整示例见[专用会话和单次求解](docs/SESSION.md)和[已保存结果查询与 RC 核验](docs/SAVED_RESULTS.md)。
 
+用 `.\Start-CstSession.ps1 -Preflight` 先检查是否有强制管理员启动标记。首次连接时加 `-Remember bench`，之后用 `.\Start-CstSession.ps1 -Resume bench` 现场核对同一实例，无需重新启动。窗口退出或身份不符时会报告错误，保留原工程。
+
 Windows 兼容性设置可能影响 Python 直接启动。脚本保留系统的正常确认流程。CST 自动发现列表可能为空，显式进程号仍可连接。用返回的 `cst_pid` 和字符串 `cst_creation_time` 共同指定会话，避免误用重启后重复分配的进程号。
 
 v0.2 准备任务要求选择已运行的 CST 实例，并记录 PID 与进程创建时间。任务在指定实例中使用独立工程，保留主程序及已有工程；不会随机连接任意实例。
